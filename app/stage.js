@@ -103,6 +103,86 @@ const Stage = (() => {
   }
   function roundRect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
 
+  /* ---------------- motion ---------------- */
+  // Damped spring step response (stiffness 200, damping 20, mass 1): quick rise, ~4% overshoot, settled by ~0.45 s.
+  const SW = Math.sqrt(200), SZ = 20 / (2 * SW), SWD = SW * Math.sqrt(1 - SZ * SZ);
+  const spring = (t) => (t <= 0 ? 0 : t > 1.5 ? 1 : 1 - Math.exp(-SZ * SW * t) * (Math.cos(SWD * t) + (SZ * SW / SWD) * Math.sin(SWD * t)));
+  const smooth = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  // glow that flares up and dies away: peaks at 30% of its life
+  const flare = (u) => (u <= 0 || u >= 1 ? 0 : u < 0.3 ? smooth(u / 0.3) : 1 - smooth((u - 0.3) / 0.7));
+  // canvas blur exists in Chromium and recent Safari; elsewhere words just skip the blur
+  const CAN_BLUR = (() => { try { const c = document.createElement('canvas').getContext('2d'); c.filter = 'blur(2px)'; return c.filter === 'blur(2px)'; } catch { return false; } })();
+  const setBlur = (g, px) => { if (CAN_BLUR) g.filter = px > 0.3 ? `blur(${px.toFixed(1)}px)` : 'none'; };
+  // colour mixing for any CSS colour (hex, rgb, hsl): let a canvas normalise it to #rrggbb once
+  const rgbCache = new Map(); let normCtx = null;
+  const toRgb = (c) => {
+    if (rgbCache.has(c)) return rgbCache.get(c);
+    let v = null;
+    try { normCtx = normCtx || document.createElement('canvas').getContext('2d'); normCtx.fillStyle = '#000'; normCtx.fillStyle = c; const m = /^#([0-9a-f]{6})$/i.exec(normCtx.fillStyle); if (m) { const n = parseInt(m[1], 16); v = [n >> 16, (n >> 8) & 255, n & 255]; } } catch {}
+    rgbCache.set(c, v); return v;
+  };
+  const mix = (a, b, t) => { const A = toRgb(a), B = toRgb(b); if (!A || !B) return t < 0.5 ? a : b; t = Math.max(0, Math.min(1, t)); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`; };
+
+  // One word's motion at time pos, in three states:
+  //   waiting  faint, a little small, out of focus and slightly off its spot (it brightens just before its turn)
+  //   active   springs into place with a small overshoot, comes into focus, colour sweeps in, a glow flares through it
+  //   passed   relaxes to normal size, cools to the text colour and keeps a slow drift, so the line never freezes
+  // Offsets, sizes in units of the font size; seed keeps each word's little randomness the same every frame.
+  function motion(w, pos, seed, opt = {}) {
+    const act = opt.act || 1.1, s0 = opt.s0 || 0.9, r = rng(seed >>> 0), jx = r() - 0.5, jy = r() - 0.5, jr = r() - 0.5;
+    const a = pos - w.t, dur = Math.max(0.12, w.end - w.t), life = Math.max(0.45, Math.min(1.3, dur * 1.6));
+    const rest = jr * (opt.restRot || 0);
+    if (a < 0) {
+      const near = smooth(1 + a / 0.6);
+      return { alpha: opt.hideWaiting ? 0 : 0.18 + 0.14 * near, scale: s0 + (0.97 - s0) * near * 0.3, dx: jx * 0.3, dy: 0.12 + jy * 0.08, rot: rest + jr * 0.08,
+        blur: 0.07 - 0.025 * near, hot: 0, cool: 0, a, dur, life };
+    }
+    const sp = spring(a), past = Math.max(0, pos - w.end), rel = smooth(past / 0.5), drift = Math.min(1, past / 6);
+    let sc = s0 + (act - s0) * sp; sc += (1 - sc) * rel;
+    return {
+      alpha: (0.35 + 0.65 * Math.min(1, a / 0.1)) * (1 - 0.12 * rel),
+      scale: sc, dx: jx * 0.3 * (1 - sp) + jx * 0.03 * drift, dy: (0.12 + jy * 0.08) * (1 - sp) - 0.05 * drift,
+      rot: rest + jr * 0.08 * (1 - sp) + jr * 0.1 * drift,
+      blur: 0.07 * (1 - smooth(a / 0.2)), hot: Math.min(1, a / dur), cool: smooth(past / 0.8), a, dur, life,
+    };
+  }
+  // Draw one word with its motion, centred on (cx, y) in the current text baseline.
+  function drawWord(g, txt, cx, y, fs, m, o, wt = 800) {
+    if (m.alpha <= 0.01) return;
+    g.save();
+    g.translate(cx + m.dx * fs, y + m.dy * fs); if (m.rot) g.rotate(m.rot); if (m.scale !== 1) g.scale(m.scale, m.scale);
+    g.globalAlpha *= m.alpha; g.font = font(o, fs, wt); g.textAlign = 'center';
+    setBlur(g, m.blur * fs);
+    g.fillStyle = m.cool > 0 ? mix(o.hl, o.text, m.cool) : m.hot > 0 ? mix(o.sec, o.hl, 0.4 + 0.6 * m.hot) : o.sec;
+    g.fillText(txt, 0, 0);
+    setBlur(g, 0);
+    if (m.a > 0 && m.a < m.dur + m.life) { // the glow runs through the word one letter after another
+      const ch = [...txt], n = ch.length, base = g.globalAlpha;
+      let x = -g.measureText(txt).width / 2;
+      g.globalCompositeOperation = 'lighter'; g.textAlign = 'left'; g.fillStyle = o.hl; g.shadowColor = o.hl;
+      for (let i = 0; i < n; i++) {
+        const e = flare((m.a - (i / n) * m.dur) / m.life);
+        if (e > 0.01) { g.globalAlpha = base * 0.5 * e; g.shadowBlur = fs * 0.5 * e; g.fillText(ch[i], x, 0); }
+        x += g.measureText(ch[i]).width;
+      }
+    }
+    g.restore();
+  }
+  // Which line is on stage, so two lines never sit on top of each other: around each change the old line spends
+  // 0.25 s leaving (from 0.15 s before the new line's time to 0.1 s after), then the new one comes in.
+  function stageLine(L, li, pos) {
+    const nx = L[li + 1];
+    if (nx && pos > nx.t - 0.15) return { i: li, exit: Math.min(1, (pos - (nx.t - 0.15)) / 0.25) };
+    if (L[li - 1] && pos < L[li].t + 0.1) return { i: li - 1, exit: Math.min(1, (pos - (L[li].t - 0.15)) / 0.25) };
+    return { i: li, exit: 0 };
+  }
+  // a leaving line grows a touch, loses focus and fades, like a camera pulling focus off it
+  function exitStage(g, w, h, ex) {
+    const e = smooth(ex); if (!e) return 0;
+    const k = 1 + e * 0.1; g.translate(w / 2, h / 2); g.scale(k, k); g.translate(-w / 2, -h / 2); g.globalAlpha *= 1 - e;
+    return e * 0.18;
+  }
+
   /* ================= KINETIC ================= */
   function Ship(g, w, h, c, o) {
     const s = S(g), { L, li, pos } = c, px = Math.min(w, h) * 0.085 * o.size;
@@ -110,18 +190,25 @@ const Stage = (() => {
     const ry = Math.sin(s.a) * 0.28, rx = Math.cos(s.a * 0.7) * 0.12;
     g.save(); g.translate(w / 2, h / 2);
     g.transform(Math.cos(ry), Math.sin(ry) * 0.18, Math.sin(rx) * 0.2, Math.cos(rx), 0, 0);
-    for (let k = 2; k >= 0; k--) {
+    g.textBaseline = 'middle';
+    const glide = 1 - spring(pos - L[li].t); // older lines move up one slot as the new line arrives
+    for (let k = 3; k >= 0; k--) {
       const line = L[li - k]; if (!line) continue;
-      const fs = px * (k ? 0.62 : 1); g.font = font(o, fs, 800); g.textBaseline = 'middle';
-      const R = rows(g, line.words, w * 0.8), lh = fs * 1.15, y0 = -k * px * 1.6 - (R.length - 1) * lh / 2 - (k ? px * 0.6 : 0);
-      R.forEach((r, ri) => r.items.forEach((it) => {
-        const f = frac(it.w, pos), land = ease((pos - it.w.t) / 0.28);
-        if (!k && f <= 0) return;
-        const sc = k ? 1 : 1 + (1 - land) * 1.2;
-        g.save(); g.globalAlpha = k ? 0.28 / k : land;
-        g.translate(-r.width / 2 + it.x + it.width / 2, y0 + ri * lh); g.scale(sc, sc);
-        g.fillStyle = k ? o.sec : colorOf(o, it.w, pos);
-        g.textAlign = 'center'; g.fillText(it.w.w, 0, 0); g.restore();
+      const kk = k ? k - glide : 0; if (kk > 2.99) continue;
+      const fs = px * (kk < 1 ? 1 - 0.38 * kk : 0.62);
+      g.font = font(o, fs, 800);
+      const R = rows(g, line.words, w * 0.8), lh = fs * 1.15, y0 = -kk * px * 1.6 - (R.length - 1) * lh / 2 - Math.min(1, kk) * px * 0.6;
+      const seed = hash(line.text);
+      if (k) { // older lines: settled, dimmer and softer the further back they are
+        const al = kk < 1 ? 1 - 0.72 * kk : kk < 2 ? 0.28 / kk : 0.14 * (3 - kk);
+        g.save(); g.globalAlpha = al; g.fillStyle = mix(o.text, o.sec, Math.min(1, kk)); g.textAlign = 'center'; setBlur(g, kk * 1.2);
+        R.forEach((r, ri) => r.items.forEach((it) => g.fillText(it.w.w, -r.width / 2 + it.x + it.width / 2, y0 + ri * lh)));
+        setBlur(g, 0); g.restore();
+        continue;
+      }
+      R.forEach((r, ri) => r.items.forEach((it) => { // words drop onto the wall: from big to their size, with a bounce
+        const m = motion(it.w, pos, seed + line.words.indexOf(it.w) * 7919, { act: 1.12, s0: 2.1, hideWaiting: true });
+        drawWord(g, it.w.w, -r.width / 2 + it.x + it.width / 2, y0 + ri * lh, fs, m, o, 800);
       }));
     }
     g.restore();
@@ -131,7 +218,7 @@ const Stage = (() => {
   const SMALL = new Set(['I', 'A', 'AN', 'THE', 'OF', 'TO', 'IN', 'ON', 'IS', 'AM', 'AT', 'MY', 'ME', 'BE', 'OR', 'AND', 'BUT', 'SO', 'IT', 'YOU', 'WE', 'OH']);
   function posterLayout(g, line, w, h, o) {
     const maxW = w * 0.94, base = Math.min(h * 0.24, w * 0.12) * o.size;
-    const up = line.words.map((x) => ({ w: x, txt: x.cjk ? x.w : x.w.toUpperCase() }));
+    const up = line.words.map((x, i) => ({ w: x, i, txt: x.cjk ? x.w : x.w.toUpperCase() }));
     const longest = up.reduce((m, x) => Math.max(m, x.txt.length), 0);
     up.forEach((x, k) => {
       const bare = x.txt.replace(/[^A-Z']/g, '');
@@ -157,28 +244,21 @@ const Stage = (() => {
     const s = S(g), { L, li, pos } = c;
     if (!s.cache || s.cache.L !== L || s.cache.w !== w || s.cache.h !== h || s.cache.size !== o.size || s.cache.font !== o.font) s.cache = { L, w, h, size: o.size, font: o.font, m: new Map() };
     const lay = (i) => { if (!s.cache.m.has(i)) s.cache.m.set(i, posterLayout(g, L[i], w, h, o)); return s.cache.m.get(i); };
-    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
-    const x0 = w * 0.03;
-    const paint = (i, alpha, dy, live) => {
-      const { R, tot } = lay(i); let y = (h - tot) / 2 + dy;
-      for (const r of R) {
-        const by = y + r.base;
-        for (const it of r.items) {
-          const f = live ? frac(it.w, pos) : 1, pop = live ? ease((pos - it.w.t) / 0.18) : 1;
-          g.save(); g.globalAlpha = alpha * (f > 0 ? 1 : 0.22);
-          g.font = font(o, it.fs, 900); g.fillStyle = f > 0 ? o.text : o.sec;
-          if (f > 0 && pop < 1) { const sx = x0 + it.x + it.ww / 2; g.translate(sx, by); g.scale(1 + (1 - pop) * 0.18, 1 + (1 - pop) * 0.18); g.translate(-sx, -by); }
-          if (f > 0) { g.shadowColor = rgba(o.text, 0.35); g.shadowBlur = it.fs * 0.15; }
-          g.fillText(it.txt, x0 + it.x, by); g.restore();
-        }
-        y += r.lead;
+    g.textBaseline = 'alphabetic';
+    const x0 = w * 0.03, st = stageLine(L, li, pos), { R, tot } = lay(st.i), seed = hash(L[st.i].text);
+    g.save();
+    const exBlur = exitStage(g, w, h, st.exit);
+    let y = (h - tot) / 2;
+    for (const r of R) {
+      const by = y + r.base;
+      for (const it of r.items) {
+        const m = motion(it.w, pos, seed + it.i * 7919, { act: 1.05, restRot: 0.035 });
+        m.blur += exBlur;
+        drawWord(g, it.txt, x0 + it.x + it.ww / 2, by, it.fs, m, o, 900);
       }
-    };
-    // Hand-over in sequence so two text blocks never sit on top of each other: the old line lifts away
-    // first (0.2 s), and only once it is fully gone does the new one rise in.
-    const u = (pos - L[li].t) / 0.5, out = ease(Math.min(1, u / 0.4)), inn = ease(Math.max(0, Math.min(1, (u - 0.4) / 0.6)));
-    if (u < 0.4 && L[li - 1]) { paint(li - 1, 1 - out, -out * h * 0.18, false); return; } // strictly one after the other
-    paint(li, inn, (1 - inn) * h * 0.06, true);
+      y += r.lead;
+    }
+    g.restore();
   }
   function flat(L) { const out = []; L.forEach((l, li) => l.words.forEach((w, wi) => out.push({ ...w, li, wi }))); return out; }
   function Fisheye(g, w, h, c, o, icons) {
@@ -203,18 +283,20 @@ const Stage = (() => {
     }
   }
   function Visual(g, w, h, c, o) {
-    const { L, li, pos } = c; const line = L[li]; if (!line) return;
-    const sung = line.words.filter((x) => x.t <= pos);
-    const n = Math.max(1, sung.length), px = Math.min(h / (n + 1.5), Math.min(w, h) * 0.09) * o.size, lh = px * 1.12;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    sung.forEach((W, k) => {
-      const a = ease((pos - W.t) / 0.25), y = h / 2 - ((n - 1) * lh) / 2 + k * lh + (1 - a) * px * 0.4;
-      g.globalAlpha = a; g.font = font(o, px, 800); g.fillStyle = colorOf(o, W, pos);
-      const tw = g.measureText(W.w).width;
-      g.fillText(W.w, w / 2, y);
-      if (W.icon) { g.font = font(o, px * 0.8, 400); g.fillText(W.icon, w / 2 - tw / 2 - px * 0.7, y); }
+    const { L, li, pos } = c, st = stageLine(L, li, pos), line = L[st.i]; if (!line) return;
+    const n = line.words.length, px = Math.min(h / (n + 1.5), Math.min(w, h) * 0.09) * o.size, lh = px * 1.12, seed = hash(line.text);
+    g.save(); g.textBaseline = 'middle';
+    const exBlur = exitStage(g, w, h, st.exit);
+    line.words.forEach((W, k) => {
+      const m = motion(W, pos, seed + k * 7919, { act: 1.1, s0: 0.6 }); m.blur += exBlur;
+      const y = h / 2 - ((n - 1) * lh) / 2 + k * lh;
+      drawWord(g, W.w, w / 2, y, px, m, o, 800);
+      if (W.icon && m.a > 0) {
+        g.save(); g.globalAlpha *= m.alpha; g.font = font(o, px, 800); const tw = g.measureText(W.w).width * m.scale;
+        g.font = font(o, px * 0.8, 400); g.textAlign = 'center'; g.fillText(W.icon, w / 2 - tw / 2 - px * 0.7, y + m.dy * px); g.restore();
+      }
     });
-    g.globalAlpha = 1;
+    g.restore();
   }
 
   /* ================= MOTION ================= */
@@ -454,7 +536,14 @@ const Stage = (() => {
       if (src.title) { g.fillStyle = rgba(o.sec, 0.9); g.font = font(o, Math.min(w, h) * 0.05 * o.size, 600); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('♪  ' + src.title, w / 2, h / 2); }
       return tl;
     }
-    (FN[style] || Fisheye)(g, w, h, { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60 }, o);
+    const fn = FN[style] || Fisheye, ctx = { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60 };
+    if (NATIVE.has(style)) fn(g, w, h, ctx, o); // phone-screen styles stay put, like the real thing
+    else {
+      const u = (performance.now() / 7000) % 1, wave = Math.sin(u * Math.PI * 2) * (u < 0.5 ? 1 : 0.45);
+      const d = Math.min(w, h) * 0.014, k = 1 + 0.01 * wave;
+      g.save(); g.translate(w / 2, h / 2 - wave * d); g.scale(k, k); g.translate(-w / 2, -h / 2);
+      fn(g, w, h, ctx, o); g.restore();
+    }
     return tl;
   }
   return { STYLES, NAMES, NATIVE, draw, build };

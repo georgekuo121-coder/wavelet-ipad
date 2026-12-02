@@ -44,7 +44,7 @@ window.WV_CONFIG = {
   },
   "stage": {
    "enabled": false,
-   "style": "Poster",
+   "style": "Fisheye Visual",
    "placement": "wallpaper",
    "bounds": {
     "x": 24,

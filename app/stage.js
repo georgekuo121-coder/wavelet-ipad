@@ -6,6 +6,7 @@ const Stage = (() => {
     ['Ship', '文字', '字一個個落在緩緩飄移的 3D 牆上'],
     ['Fisheye', '文字', '三個字的堆疊，像透過魚眼鏡頭鼓起'],
     ['Visual', '文字', '置中堆疊，有圖示的字旁邊加上圖示'],
+    ['Scroll', '文字', 'Apple Music 風格的整首滾動歌詞，遠的句子變小變模糊'],
     ['Fisheye Visual', '文字', '魚眼 + 圖示'],
     ['Codestyle', '圖案', '歌詞被打成程式碼，紅色游標閃爍'],
     ['Codestyle Visual', '圖案', '程式碼 + 圖示註解'],
@@ -16,10 +17,11 @@ const Stage = (() => {
     ['Money', '手機', '整首歌變成一串付款紀錄'],
     ['Map', '手機', '一段步行路線，每句插一根圖釘'],
     ['Notifications', '手機', '每句像鎖定畫面通知一樣跳出來'],
+    ['Island', '手機', '螢幕上方的動態島，跟著每句伸縮'],
     ['Poster', '文字', '整句排成大寫海報字，大小字混排，唱到的字變亮'],
   ];
   const NAMES = STYLES.map((s) => s[0]);
-  const NATIVE = new Set(['Money', 'Map', 'Notifications']);
+  const NATIVE = new Set(['Money', 'Map', 'Notifications', 'Island']);
   const ICONS = {
     moon: '🌙', sun: '☀️', star: '⭐', stars: '✨', fire: '🔥', burn: '🔥', heart: '❤️', love: '💖', rain: '🌧️', night: '🌃', sky: '🌌',
     sea: '🌊', ocean: '🌊', wave: '🌊', water: '💧', tears: '💧', cry: '😢', eyes: '👀', kiss: '💋', home: '🏠', car: '🚗', drive: '🚗',
@@ -38,11 +40,14 @@ const Stage = (() => {
 
   /* ---------------- timing ---------------- */
   function tokenize(text) {
-    const out = []; let pend = null, m;
+    const out = []; let pend = null, m, depth = 0;
     TOKEN.lastIndex = 0;
     while ((m = TOKEN.exec(text))) {
       if (m[1]) { pend = +m[1] * 60 + +m[2]; continue; }
-      out.push({ w: m[3] || m[4], t: pend, cjk: !!m[3] }); pend = null;
+      const w = m[3] || m[4], open = /^[(（]/.test(w);
+      if (open) depth++;
+      out.push({ w, t: pend, cjk: !!m[3], bg: depth > 0 }); pend = null; // bg = background vocals, sung in (parentheses)
+      if (/[)）]$/.test(w)) depth = Math.max(0, depth - 1);
     }
     return out;
   }
@@ -140,8 +145,9 @@ const Stage = (() => {
     const sp = spring(a), past = Math.max(0, pos - w.end), rel = smooth(past / 0.5), drift = Math.min(1, past / 6);
     let sc = s0 + (act - s0) * sp; sc += (1 - sc) * rel;
     const live = 1 - smooth(past / 0.8), bt = (opt.beat || 0) * live;
+    const sus = dur > 0.9 ? smooth(a / 0.35) * (1 - smooth(past / 0.35)) : 0; // a long, held note
     sc *= 1 + bt * 0.03;
-    return { beat: bt,
+    return { beat: bt, sus,
       alpha: (0.35 + 0.65 * Math.min(1, a / 0.1)) * (1 - 0.12 * rel),
       scale: sc, dx: jx * 0.3 * (1 - sp) + jx * 0.03 * drift, dy: (0.12 + jy * 0.08) * (1 - sp) - 0.05 * drift,
       rot: rest + jr * 0.08 * (1 - sp) + jr * 0.1 * drift,
@@ -156,14 +162,18 @@ const Stage = (() => {
     g.globalAlpha *= m.alpha; g.font = font(o, fs, wt); g.textAlign = 'center';
     setBlur(g, m.blur * fs);
     g.fillStyle = m.cool > 0 ? mix(o.hl, o.text, m.cool) : m.hot > 0 ? mix(o.sec, o.hl, 0.4 + 0.6 * m.hot) : o.sec;
-    g.fillText(txt, 0, 0);
+    if (m.sus > 0.03) { // held note: the letters ripple like a sustained voice
+      const ch = [...txt], tt = performance.now() / 1000; let x = -g.measureText(txt).width / 2; g.textAlign = 'left';
+      ch.forEach((cc, i) => { g.fillText(cc, x, -Math.sin(tt * 5 + i * 0.6) * fs * 0.035 * m.sus); x += g.measureText(cc).width; });
+      g.textAlign = 'center';
+    } else g.fillText(txt, 0, 0);
     setBlur(g, 0);
-    if ((m.a > 0 && m.a < m.dur + m.life) || m.beat > 0.05) { // the glow runs through the word one letter after another, and kicks on the beat
+    if ((m.a > 0 && m.a < m.dur + m.life) || m.beat > 0.05 || m.sus > 0.03) { // the glow runs through the word one letter after another, and kicks on the beat
       const ch = [...txt], n = ch.length, base = g.globalAlpha;
       let x = -g.measureText(txt).width / 2;
       g.globalCompositeOperation = 'lighter'; g.textAlign = 'left'; g.fillStyle = o.hl; g.shadowColor = o.hl;
       for (let i = 0; i < n; i++) {
-        const e = Math.min(1.2, flare((m.a - (i / n) * m.dur) / m.life) + (m.beat || 0) * 0.35);
+        const e = Math.min(1.3, flare((m.a - (i / n) * m.dur) / m.life) + (m.beat || 0) * 0.35 + (m.sus || 0) * 0.45);
         if (e > 0.01) { g.globalAlpha = base * 0.5 * e; g.shadowBlur = fs * 0.5 * e; g.fillText(ch[i], x, 0); }
         x += g.measureText(ch[i]).width;
       }
@@ -737,10 +747,146 @@ const Stage = (() => {
     g.globalAlpha = 1;
   }
 
+  /* ---------------- shared by the new features ---------------- */
+  const fade = (c, a) => { const v = toRgb(c); return v ? `rgba(${v.join(',')},${a})` : c; };
+  // An instrumental gap: from 0.6 s after a line ends until the next line starts, when that gap is at least 4 s.
+  function interlude(L, li, pos) {
+    const cur = L[li], nx = L[li + 1]; if (!cur || !nx) return null;
+    const end = cur.words.at(-1).end; if (nx.t - end < 4 || pos < end + 0.6 || pos >= nx.t) return null;
+    return { u: (pos - end) / (nx.t - end), start: end, end: nx.t };
+  }
+  // Three dots that fill one after another across the gap, breathe (and bump on the beat), then swell and
+  // vanish just before the singing comes back, like Apple Music's.
+  function drawDots(g, cx, cy, r, it, pos, beat, col) {
+    const t = performance.now() / 1000, inn = smooth((pos - it.start - 0.6) / 0.4), toEnd = it.end - pos;
+    let k = inn * (1 + 0.1 * Math.sin(t * 2.4) + 0.08 * beat);
+    if (toEnd < 0.5) { const e = 1 - toEnd / 0.5; k *= e < 0.5 ? 1 + e * 0.5 : 1.25 * (1 - (e - 0.5) * 2); }
+    if (k <= 0.01) return;
+    g.save(); g.translate(cx, cy); g.scale(k, k);
+    for (let i = 0; i < 3; i++) { const f = Math.max(0, Math.min(1, it.u * 3 - i)); g.fillStyle = fade(col, 0.28 + 0.72 * f); g.beginPath(); g.arc((i - 1) * r * 3.2, 0, r, 0, 7); g.fill(); }
+    g.restore();
+  }
+  // words with a soft karaoke wipe: the sung part bright, the rest dim, the edge feathered
+  function wipeWord(g, txt, x, y, ww, f, on, off) {
+    if (f <= 0) { g.fillStyle = off; g.fillText(txt, x, y); return; }
+    if (f >= 1) { g.fillStyle = on; g.fillText(txt, x, y); return; }
+    const gr = g.createLinearGradient(x, 0, x + ww, 0);
+    gr.addColorStop(Math.max(0, f - 0.12), on); gr.addColorStop(Math.min(1, f + 0.12), off);
+    g.fillStyle = gr; g.fillText(txt, x, y);
+  }
+
+  // Apple Music-style scrolling lyrics, the look AMLL, Lyricify and BetterLyrics chase: the whole song as a list,
+  // the current line large and lit with a soft karaoke wipe, each word floating up a touch as it is sung, long
+  // notes glowing, lines further away smaller, dimmer and out of focus, the list gliding on a spring with a ripple
+  // (lines further down follow a moment later), background vocals on a smaller line underneath, and breathing
+  // dots in the instrumental gaps.
+  function scrollLayout(g, line, w, px, o) {
+    const main = line.words.filter((x) => !x.bg), bgw = line.words.filter((x) => x.bg), lh = px * 1.18, bpx = px * 0.58;
+    g.font = font(o, px, 800);
+    const R = rows(g, main.length ? main : line.words, w * 0.84);
+    let B = [];
+    if (bgw.length && main.length) { g.font = font(o, bpx, 700); B = rows(g, bgw.map((x) => ({ ...x, w: x.w.replace(/[()（）]/g, '') })).filter((x) => x.w), w * 0.84); }
+    const height = R.length * lh + (B.length ? px * 0.2 + B.length * bpx * 1.25 : 0);
+    return { R, B, lh, bpx, height, block: height + px * 0.62 };
+  }
+  function Scroll(g, w, h, c, o) {
+    const s = S(g), { L, li, pos } = c, px = Math.min(w * 0.062, h * 0.08) * o.size, x0 = w * 0.07, focus = h * 0.3;
+    if (!s.sc || s.sc.L !== L || s.sc.w !== w || s.sc.px !== px || s.sc.font !== o.font) {
+      const lay = L.map((line) => scrollLayout(g, line, w, px, o)), cum = []; let acc = 0;
+      lay.forEach((l, i) => { cum[i] = acc; acc += l.block; });
+      s.sc = { L, w, px, font: o.font, lay, cum }; s.to = null; s.dotsK = 0; s.dotsAt = -1;
+    }
+    const { lay, cum } = s.sc, it = interlude(L, li, pos), dotsH = px * 1.4;
+    // the dots get their own slot under the line that just ended; it opens and closes smoothly
+    if (it) s.dotsAt = li;
+    s.dotsK += ((it ? 1 : 0) - s.dotsK) * Math.min(1, c.dt * 7);
+    const target = cum[li] + (it ? lay[li].block : 0);
+    if (s.to == null || Math.abs(target - s.to) > h * 3 || pos < s.t0 - 0.05) { s.from = target; s.to = target; s.t0 = pos; } // first frame or a seek: jump
+    else if (target !== s.to) { s.from = s.from + (s.to - s.from) * spring(pos - s.t0); s.to = target; s.t0 = pos; }
+    const scrollAt = (delay) => s.from + (s.to - s.from) * spring(Math.max(0, pos - s.t0 - delay));
+    g.textBaseline = 'top'; g.textAlign = 'left';
+    for (let i = Math.max(0, li - 4); i < Math.min(L.length, li + 9); i++) {
+      const d = i - li, l = lay[i], line = L[i];
+      let y = focus + cum[i] - scrollAt(Math.max(0, d) * 0.045);
+      if (s.dotsAt >= 0 && i > s.dotsAt) y += dotsH * s.dotsK;
+      if (y > h + px || y + l.height < -px) continue;
+      // how "current" this line is: grows when it starts, fades when the next starts or a gap begins
+      let act = 0;
+      if (i === li) act = spring((pos - line.t) * 1.3) * (it ? 1 - s.dotsK : 1);
+      else if (i === li - 1) act = 1 - spring((pos - L[li].t) * 1.3);
+      act = Math.max(0, Math.min(1, act));
+      const far = Math.abs(d), sc = 0.9 + 0.1 * act;
+      g.save(); g.translate(x0, y); g.scale(sc, sc);
+      g.globalAlpha = act + (1 - act) * Math.max(0.1, 0.4 - far * 0.07);
+      setBlur(g, (1 - act) * Math.min(5, 0.8 + far * 0.9));
+      g.font = font(o, px, 800);
+      const lit = i <= li, on = o.text, off = fade(o.text, 0.32);
+      l.R.forEach((r, ri) => r.items.forEach((itm) => {
+        const W = itm.w, f = i === li ? frac(W, pos) : lit ? 1 : 0, lift = i === li ? -px * 0.045 * smooth(f * 1.6) : 0;
+        const held = i === li && W.end - W.t > 0.9 && f > 0 && f < 1;
+        if (held) { g.shadowColor = o.hl; g.shadowBlur = px * 0.5; }
+        wipeWord(g, W.w, itm.x, ri * l.lh + lift, itm.width, i === li ? f : lit ? 1 : 0, i === li ? on : fade(o.text, 0.85), off);
+        g.shadowBlur = 0;
+      }));
+      if (l.B.length) { // background vocals: smaller, a little softer, with their own timing
+        g.font = font(o, l.bpx, 700); g.globalAlpha *= 0.8;
+        const by = l.R.length * l.lh + px * 0.2;
+        l.B.forEach((r, ri) => r.items.forEach((itm) => wipeWord(g, itm.w.w, itm.x, by + ri * l.bpx * 1.25, itm.width, i === li ? frac(itm.w, pos) : lit ? 1 : 0, on, off)));
+      }
+      setBlur(g, 0); g.restore();
+    }
+    if (s.dotsAt >= 0 && s.dotsK > 0.02) {
+      const yd = focus + cum[s.dotsAt] + lay[s.dotsAt].block - scrollAt(0) + dotsH * 0.35, gap = it || { u: 1, start: -9, end: pos + 9 };
+      g.save(); g.globalAlpha = s.dotsK; drawDots(g, x0 + px * 0.5, yd, px * 0.17, gap, pos, c.beat, o.text); g.restore();
+    }
+  }
+
+  // Dynamic lyrics island (the idea Lyricify introduced): a black capsule at the top that stretches to fit each
+  // line with a little bounce, an equalizer dancing to the music on the left, the line wiping in word by word,
+  // the old line sliding up and away, long lines panning to keep the sung word in view, dots in the gaps.
+  function Island(g, w, h, c, o) {
+    const s = S(g), { L, li, pos } = c, t = performance.now() / 1000;
+    const px = Math.max(13, Math.min(w * 0.032, h * 0.11) * o.size), ph = px * 2.2, side = ph * 1.05, it = interlude(L, li, pos), line = L[li];
+    g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const R = rows(g, line.words, 1e9)[0] || { items: [], width: 0 }, maxText = w * 0.9 - side * 2;
+    const target = (it ? px * 4 : Math.min(maxText, R.width)) + side * 2;
+    s.pw = s.pw == null ? target : s.pw; s.v = s.v || 0; // a springy width
+    s.v += ((target - s.pw) * 170 - s.v * 17) * c.dt; s.pw += s.v * c.dt;
+    const pw = Math.max(ph, s.pw), x = (w - pw) / 2, y = Math.max(px * 0.5, h * 0.06);
+    g.save(); g.shadowColor = 'rgba(0,0,0,.55)'; g.shadowBlur = px; g.fillStyle = '#000'; roundRect(g, x, y, pw, ph, ph / 2); g.fill(); g.restore();
+    g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1; roundRect(g, x + 0.5, y + 0.5, pw - 1, ph - 1, ph / 2); g.stroke();
+    const cy = y + ph / 2;
+    for (let i = 0; i < 4; i++) { // equalizer
+      const v = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(t * (5 + i * 1.7) + i)) * (0.5 + c.beat) + c.beat * 0.3, bh = ph * 0.42 * Math.min(1, v);
+      g.fillStyle = o.hl; roundRect(g, x + ph * 0.38 + i * px * 0.32, cy - bh / 2, px * 0.18, bh, px * 0.09); g.fill();
+    }
+    const nr = px * 0.62 * (1 + c.beat * 0.12); // note badge
+    g.fillStyle = fade(o.hl, 0.9); g.beginPath(); g.arc(x + pw - ph * 0.55, cy, nr, 0, 7); g.fill();
+    g.fillStyle = '#000'; g.font = `700 ${px * 0.8}px "Segoe UI Symbol", "Segoe UI", sans-serif`; g.textAlign = 'center'; g.fillText('♪', x + pw - ph * 0.55, cy + px * 0.03); g.textAlign = 'left';
+    const ax = x + side, aw = pw - side * 2;
+    g.save(); g.beginPath(); g.rect(ax, y, aw, ph); g.clip();
+    if (it) drawDots(g, ax + aw / 2, cy, px * 0.16, it, pos, c.beat, '#ffffff');
+    else {
+      const k = spring((pos - line.t) * 1.3), drawLine = (ln, dy, alpha, live) => {
+        g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
+        const RR = rows(g, ln.words, 1e9)[0]; if (!RR) return;
+        let pan = 0; // keep the sung word in view on long lines
+        if (RR.width > aw && live) { const cur = RR.items.filter((q) => q.w.t <= pos).at(-1); pan = cur ? Math.max(0, Math.min(RR.width - aw, cur.x + cur.width - aw * 0.7)) : 0; s.pan = s.pan == null ? pan : s.pan + (pan - s.pan) * Math.min(1, c.dt * 6); pan = s.pan; }
+        const x1 = RR.width > aw ? ax - pan : ax + (aw - RR.width) / 2;
+        g.globalAlpha = alpha;
+        RR.items.forEach((q) => wipeWord(g, q.w.w, x1 + q.x, cy + dy, q.width, live ? frac(q.w, pos) : 1, '#ffffff', 'rgba(255,255,255,.35)'));
+      };
+      if (k < 1 && L[li - 1]) drawLine(L[li - 1], -k * ph * 0.7, 1 - k, false);
+      if (s.lastLi !== li) { s.pan = null; s.lastLi = li; }
+      drawLine(line, (1 - k) * ph * 0.7, Math.min(1, k * 1.4), true);
+    }
+    g.restore(); g.globalAlpha = 1;
+  }
+
   const FN = {
     Ship, Fisheye: (g, w, h, c, o) => Fisheye(g, w, h, c, o, false), Visual, 'Fisheye Visual': (g, w, h, c, o) => Fisheye(g, w, h, c, o, true),
     Codestyle: (g, w, h, c, o) => Codestyle(g, w, h, c, o, false), 'Codestyle Visual': (g, w, h, c, o) => Codestyle(g, w, h, c, o, true),
-    Branches, Web, Constellation, Messages, Money, Map: MapWalk, Notifications, Poster,
+    Branches, Web, Constellation, Messages, Money, Map: MapWalk, Notifications, Poster, Scroll, Island,
   };
   // o: { font, size, text, hl, sec }  src: { lyrics, pos, demo, dt }
   function draw(style, g, w, h, src, o) {
@@ -759,7 +905,12 @@ const Stage = (() => {
       const u = (performance.now() / 7000) % 1, wave = Math.sin(u * Math.PI * 2) * (u < 0.5 ? 1 : 0.45);
       const d = Math.min(w, h) * 0.014, k = 1 + 0.01 * wave;
       g.save(); g.translate(w / 2, h / 2 - wave * d); g.scale(k, k); g.translate(-w / 2, -h / 2);
-      fn(g, w, h, ctx, o); g.restore();
+      const it = /^(Scroll|Messages)$/.test(style) ? null : interlude(tl.L, loc.li, tl.pos);
+      const texty = /^(Ship|Poster|Visual|Fisheye|Fisheye Visual)$/.test(style);
+      if (it && texty) { const end = it.end - tl.pos; g.globalAlpha = 1 - smooth((tl.pos - it.start - 0.6) / 0.5) * (end < 0.15 ? end / 0.15 : 1); } // the line steps aside completely, so the dots never sit on top of it
+      fn(g, w, h, ctx, o); g.globalAlpha = 1;
+      if (it) drawDots(g, w / 2, texty ? h / 2 : h - Math.min(w, h) * 0.08, Math.min(w, h) * 0.016 * o.size, it, tl.pos, beat, o.text);
+      g.restore();
     }
     return tl;
   }

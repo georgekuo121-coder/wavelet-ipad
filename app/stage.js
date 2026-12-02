@@ -12,14 +12,14 @@ const Stage = (() => {
     ['Branches', '圖案', '一條線自己長出來，每個字點亮一個節點'],
     ['Web', '圖案', '每句織成蜘蛛網，每個字一條絲'],
     ['Constellation', '圖案', '每句連成星座，一顆星一個字'],
-    ['Messages', '手機', '整首歌變成訊息對話，一句一個泡泡'],
+    ['Messages', '手機', '整首歌變成群組聊天，每句一字一字打出來'],
     ['Money', '手機', '整首歌變成一串付款紀錄'],
     ['Map', '手機', '一段步行路線，每句插一根圖釘'],
     ['Notifications', '手機', '每句像鎖定畫面通知一樣跳出來'],
     ['Poster', '文字', '整句排成大寫海報字，大小字混排，唱到的字變亮'],
   ];
   const NAMES = STYLES.map((s) => s[0]);
-  const NATIVE = new Set(['Messages', 'Money', 'Map', 'Notifications']);
+  const NATIVE = new Set(['Money', 'Map', 'Notifications']);
   const ICONS = {
     moon: '🌙', sun: '☀️', star: '⭐', stars: '✨', fire: '🔥', burn: '🔥', heart: '❤️', love: '💖', rain: '🌧️', night: '🌃', sky: '🌌',
     sea: '🌊', ocean: '🌊', wave: '🌊', water: '💧', tears: '💧', cry: '😢', eyes: '👀', kiss: '💋', home: '🏠', car: '🚗', drive: '🚗',
@@ -508,31 +508,111 @@ const Stage = (() => {
     g.globalAlpha = base;
     return { h: R.length * lh, w: Math.max(...R.map((r) => r.width), 0) };
   }
-  // A chat: bubbles pop out of their tail corner with a spring, the conversation glides up to make room,
-  // the typing dots bounce, and your own last message gets a "已送達".
+  // A group chat in the song's colours, a nod to the chat mode of Echora (a friend's player). The song title opens
+  // the chat, a few regulars take turns, every bubble types itself out letter by letter and widens as it goes,
+  // the line being sung sits a little larger with a light sweeping across it, the time and the odd reaction land
+  // once a line is done, someone starts typing before the next line, and the next two lines wait at the bottom.
+  const CAST = ['🎤', '🎧', '🎸', '🎹', '🥁'], REACT = ['❤️', '🔥', '😭', '✨', '👏', '🥹'];
+  const lum = (c) => { const v = toRgb(c); return v ? (0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2]) / 255 : 0.5; };
+  const mmss = (t) => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.floor(Math.max(0, t) % 60)).padStart(2, '0')}`;
+  function chatWho(line, i) { // stable per song: who says each line
+    const r = rng(hash(line.text) + i * 31);
+    const me = i % 3 === 2; // you answer every third line, the others take turns in between
+    return { me, who: me ? -1 : (Math.floor(i / 3) * 2 + i % 3 + Math.floor(r() * 2) * 2) % 5, react: r() < 0.28 ? REACT[Math.floor(r() * REACT.length)] : null };
+  }
+  function chatLayout(g, line, px, maxW) { // characters with their own reveal times and positions, wrapped like the bubble
+    g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
+    const R = rows(g, line.words, maxW), ch = [];
+    R.forEach((r, ri) => r.items.forEach((it, k) => {
+      const cs = [...it.w.w], n = cs.length; let pre = '';
+      cs.forEach((c, j) => { const x = it.x + g.measureText(pre).width; pre += c; ch.push({ c, ri, x, w: g.measureText(pre).width - (x - it.x), t: it.w.t + (j / n) * Math.max(0.05, it.w.end - it.w.t) }); });
+    }));
+    return { R, ch, rowsN: R.length };
+  }
   function Messages(g, w, h, c, o) {
-    const { L, li, pos } = c, px = Math.max(13, Math.min(w, h) * 0.042 * o.size), pad = px * 0.75, maxW = w * 0.62, gap = px * 0.45;
-    let y = h - px * 1.5;
-    const next = L[li + 1], tIn = pos - L[li].t, sp = spring(tIn * 1.1);
-    if (next && next.t - pos < 1.6 && next.t - pos > 0) { // typing indicator pops in too
-      const side = (li + 1) % 2, bw = px * 3.2, bh = px * 1.9, bx = side ? w - bw - px : px, k = spring((1.6 - (next.t - pos)) * 1.4);
-      g.save(); g.translate(side ? bx + bw : bx, y); g.scale(k, k); g.translate(-(side ? bx + bw : bx), -y);
-      g.fillStyle = side ? '#0a84ff' : '#3a3a3c'; roundRect(g, bx, y - bh, bw, bh, bh / 2); g.fill();
-      for (let d = 0; d < 3; d++) { const b = Math.max(0, Math.sin(performance.now() / 160 - d * 0.9)); g.fillStyle = `rgba(255,255,255,${0.45 + 0.55 * b})`; g.beginPath(); g.arc(bx + bw * (0.3 + d * 0.2), y - bh / 2 - b * px * 0.22, px * 0.18, 0, 7); g.fill(); }
-      g.restore(); y -= (bh + px * 0.6) * k;
-    }
-    for (let i = li; i >= 0 && y > 0; i--) {
-      const line = L[i], me = i % 2 === 1;
-      g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
-      const R = rows(g, line.words, maxW - pad * 2), bw = Math.max(...R.map((r) => r.width)) + pad * 2, bh = R.length * px * 1.3 + pad * 1.4;
-      const isNew = i === li, k = isNew ? sp : 1, bx = me ? w - bw - px : px, by = y - bh;
-      g.save();
-      if (isNew) { const ox = me ? bx + bw : bx; g.translate(ox, y); g.scale(Math.max(0.01, 0.2 + 0.8 * k), Math.max(0.01, 0.2 + 0.8 * k)); g.translate(-ox, -y); g.globalAlpha = Math.min(1, tIn / 0.12); }
-      g.fillStyle = me ? '#0a84ff' : '#3a3a3c'; roundRect(g, bx, by, bw, bh, px * 0.9); g.fill();
-      words(g, line, pos, bx + pad, by + pad * 0.7, maxW - pad * 2, px, '#ffffff', 'rgba(255,255,255,.38)');
-      g.restore();
-      if (isNew && me && tIn > 0.6) { g.globalAlpha = smooth((tIn - 0.6) / 0.3) * 0.6; g.fillStyle = '#fff'; g.font = `500 ${px * 0.65}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText('已送達', bx + bw, y + px * 0.15); g.globalAlpha = 1; }
+    const s = S(g), { L, li, pos } = c, t = performance.now() / 1000;
+    const px = Math.max(13, Math.min(w, h) * 0.04 * o.size), pad = px * 0.8, lh = px * 1.32, maxW = Math.min(w * 0.6, px * 22), gap = px * 0.7, av = px * 1.05;
+    if (!s.lay || s.lay.L !== L || s.lay.px !== px || s.lay.mw !== maxW) s.lay = { L, px, mw: maxW, m: new Map() };
+    const lay = (i) => { if (!s.lay.m.has(i)) s.lay.m.set(i, chatLayout(g, L[i], px, maxW)); return s.lay.m.get(i); };
+    const leftBg = mix(o.hl, '#24242a', 0.62), rightBg = mix(o.hl, '#ffffff', 0.05);
+    const ink = (bg) => (lum(bg) > 0.62 ? '#1b1b20' : '#ffffff');
+    const face = (who) => `hsl(${(hash('cast' + who) % 360)} 55% 52%)`;
+    // the next two lines, quietly at the bottom
+    const prevH = px * 2.8;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    [1, 2].forEach((k) => { const nx = L[li + k]; if (!nx) return; g.globalAlpha = k === 1 ? 0.42 : 0.22; g.fillStyle = o.text; g.font = font(o, px * 0.72, 600); g.fillText(nx.text.replace(/<[^>]+>/g, ''), w / 2, h - prevH + (k - 0.5) * px * 1.05); });
+    g.globalAlpha = 1;
+    let y = h - prevH - px * 0.6;
+    const avatar = (x, yb, who, me, a) => {
+      g.save(); g.globalAlpha *= a; const cx = x, cy = yb - av;
+      g.fillStyle = me ? mix(o.hl, '#000000', 0.38) : face(who); g.beginPath(); g.arc(cx, cy, av, 0, 7); g.fill();
+      g.font = `${av * 1.05}px "Segoe UI Emoji", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+      g.fillText(me ? '♪' : CAST[who % CAST.length], cx, cy + av * 0.05); g.restore();
+    };
+    const bubble = (x, yb, bw, bh, me, bg, k, a, glow) => {
+      g.save(); const ox = me ? x + bw : x; g.translate(ox, yb); g.scale(k, k); g.translate(-ox, -yb); g.globalAlpha *= a;
+      if (glow > 0.02) { g.shadowColor = rgba(o.hl, 0.55); g.shadowBlur = px * 0.55 * glow; }
+      g.fillStyle = bg; roundRect(g, x, yb - bh, bw, bh, Math.min(px * 1.1, bh / 2)); g.fill(); g.shadowBlur = 0;
+      return () => g.restore();
+    };
+    // someone is typing the next line
+    const nx = L[li + 1], cur = L[li], curEnd = cur.words.at(-1).end;
+    if (nx && pos > curEnd && nx.t - pos < 1.3 && nx.t - pos > 0) {
+      const W = chatWho(nx, li + 1), k = spring((1.3 - (nx.t - pos)) * 1.4), bw = px * 3.4, bh = px * 2.1;
+      const x = W.me ? w - av * 2 - px * 1.4 - bw : av * 2 + px * 1.4;
+      const done = bubble(x, y, bw, bh, W.me, W.me ? rightBg : leftBg, k, 1, 0);
+      for (let d = 0; d < 3; d++) { const b = Math.max(0, Math.sin(t * 6.5 - d * 0.9)); g.fillStyle = ink(W.me ? rightBg : leftBg); g.globalAlpha = 0.45 + 0.55 * b; g.beginPath(); g.arc(x + bw * (0.3 + d * 0.2), y - bh / 2 - b * px * 0.22, px * 0.17, 0, 7); g.fill(); }
+      done(); avatar(W.me ? w - av - px * 0.6 : av + px * 0.6, y, W.who, W.me, k);
       y -= (bh + gap) * k;
+    }
+    for (let i = li; i >= -1 && y > 0; i--) {
+      if (i === -1) { // the chat opens with the song
+        if (!c.title) break;
+        g.font = `600 ${px * 0.85}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
+        const txt = '🎵 ' + c.title, bw = Math.min(maxW, g.measureText(txt).width) + pad * 2, bh = px * 0.85 * 1.32 + pad * 1.2, x = w - av * 2 - px * 1.4 - bw;
+        const fadeTop = smooth((y - bh) / (px * 4));
+        const done = bubble(x, y, bw, bh, true, rightBg, 1, 0.8 * fadeTop, 0);
+        g.fillStyle = ink(rightBg); g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(txt, x + pad, y - bh / 2, maxW); done();
+        break;
+      }
+      const line = L[i], W = chatWho(line, i), Ly = lay(i), end = line.words.at(-1).end;
+      const isCur = i === li, sizeT = pos + 0.2; // the bubble widens a moment before each letter appears
+      // bubble size from the letters revealed so far
+      let rowsOn = 0; const rowW = [];
+      for (const C of Ly.ch) { if (C.t > sizeT) break; const f = smooth((sizeT - C.t) / 0.12); rowW[C.ri] = Math.max(rowW[C.ri] || 0, C.x + C.w * f); rowsOn = C.ri + 1; }
+      if (!rowsOn) { rowsOn = 1; rowW[0] = px * 0.6; }
+      const bw = Math.max(...rowW.filter((v) => v != null)) + pad * 2, bh = rowsOn * lh + pad * 1.1;
+      const bg = W.me ? rightBg : leftBg, inkC = ink(bg);
+      // the line being sung is a little larger; it settles back once the next one starts
+      const big = spring((pos - line.t) * 1.2) - (isCur ? 0 : spring((pos - (L[i + 1] ? L[i + 1].t : end)) * 1.2));
+      const k = 1 + 0.12 * Math.max(0, Math.min(1.05, big)) + (isCur ? c.beat * 0.02 : 0);
+      const x = W.me ? w - av * 2 - px * 1.4 - bw : av * 2 + px * 1.4;
+      const fadeTop = smooth((y - bh * k) / (px * 4)), a = Math.min(1, (pos - line.t + 0.25) / 0.15) * fadeTop;
+      const done = bubble(x, y, bw, bh, W.me, bg, k, a, isCur ? 0.35 + c.beat * 0.6 : 0);
+      if (isCur) { // a soft light sweeping across the bubble
+        g.save(); roundRect(g, x, y - bh, bw, bh, Math.min(px * 1.1, bh / 2)); g.clip();
+        const sx = x - bw + ((t * 0.45) % 1) * bw * 3, gr = g.createLinearGradient(sx, y - bh, sx + bw * 0.5, y);
+        gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,.16)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr; g.fillRect(x, y - bh, bw, bh); g.restore();
+      }
+      g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillStyle = inkC;
+      const top = y - bh + pad * 0.55, base = g.globalAlpha;
+      for (const C of Ly.ch) { const f = smooth((pos - C.t) / 0.15); if (f <= 0) break; g.globalAlpha = base * f; g.fillText(C.c, x + pad + C.x, top + C.ri * lh + (1 - f) * px * 0.18); }
+      g.globalAlpha = base;
+      done();
+      avatar(W.me ? w - av - px * 0.6 : av + px * 0.6, y, W.who, W.me, a);
+      const after = smooth((pos - end) / 0.3);
+      if (after > 0) { // time stamp, then maybe a reaction
+        g.save(); g.globalAlpha = after * 0.5 * fadeTop; g.fillStyle = o.text; g.font = `500 ${px * 0.6}px "Segoe UI", sans-serif`; g.textBaseline = 'bottom';
+        g.textAlign = W.me ? 'right' : 'left'; g.fillText(mmss(line.t), W.me ? x + bw - bw * k - px * 0.4 : x + bw * k + px * 0.4, y); g.restore();
+        if (W.react) {
+          const rk = spring((pos - end - 0.25) * 1.5);
+          if (rk > 0.01) { const rx = W.me ? x + bw - bw * k : x + bw * k, ry = y - bh * k;
+            g.save(); g.translate(rx, ry); g.scale(rk, rk); g.globalAlpha = fadeTop; g.fillStyle = mix(bg, '#000000', 0.25); g.beginPath(); g.arc(0, 0, px * 0.78, 0, 7); g.fill();
+            g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 2; g.stroke(); g.font = `${px * 0.85}px "Segoe UI Emoji", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(W.react, 0, px * 0.05); g.restore(); }
+        }
+      }
+      y -= bh * k + gap;
     }
     g.globalAlpha = 1;
   }
@@ -673,7 +753,7 @@ const Stage = (() => {
     }
     // the beat: from the music when there is audio, a steady 110 bpm pulse for the demo
     const A = src.audio, beat = A && A.pulse != null ? Math.min(1, A.pulse) : tl.demo ? Math.exp(-((performance.now() / 545) % 1) * 5) : 0;
-    const fn = FN[style] || Fisheye, ctx = { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60, beat };
+    const fn = FN[style] || Fisheye, ctx = { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60, beat, title: src.title || '' };
     if (NATIVE.has(style)) fn(g, w, h, ctx, o); // phone-screen styles stay put, like the real thing
     else {
       const u = (performance.now() / 7000) % 1, wave = Math.sin(u * Math.PI * 2) * (u < 0.5 ? 1 : 0.45);

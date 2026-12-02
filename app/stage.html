@@ -27,7 +27,7 @@ Wv.run((dt) => {
   const offset = (s.lyrics.offset || 0) + (s.lyrics.songOffset || 0);
   const playing = Wv.st.media && Wv.st.media.title;
   Stage.draw(st.style, g, w, h,
-    { lyrics: Wv.st.lyrics, pos: Wv.position() + 0.15 + offset, demo: !playing && st.demoWhenIdle, dt, title: playing ? `${Wv.st.media.title} — ${Wv.st.media.artist || ''}` : '' },
+    { lyrics: Wv.st.lyrics, pos: Wv.position() + 0.15 + offset, demo: !playing && st.demoWhenIdle, dt, audio: Wv.A, title: playing ? `${Wv.st.media.title} — ${Wv.st.media.artist || ''}` : '' },
     { font: st.font, size: st.size, ...colors(st) });
 });
 </script>

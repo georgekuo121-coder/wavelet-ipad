@@ -139,7 +139,9 @@ const Stage = (() => {
     }
     const sp = spring(a), past = Math.max(0, pos - w.end), rel = smooth(past / 0.5), drift = Math.min(1, past / 6);
     let sc = s0 + (act - s0) * sp; sc += (1 - sc) * rel;
-    return {
+    const live = 1 - smooth(past / 0.8), bt = (opt.beat || 0) * live;
+    sc *= 1 + bt * 0.03;
+    return { beat: bt,
       alpha: (0.35 + 0.65 * Math.min(1, a / 0.1)) * (1 - 0.12 * rel),
       scale: sc, dx: jx * 0.3 * (1 - sp) + jx * 0.03 * drift, dy: (0.12 + jy * 0.08) * (1 - sp) - 0.05 * drift,
       rot: rest + jr * 0.08 * (1 - sp) + jr * 0.1 * drift,
@@ -156,12 +158,12 @@ const Stage = (() => {
     g.fillStyle = m.cool > 0 ? mix(o.hl, o.text, m.cool) : m.hot > 0 ? mix(o.sec, o.hl, 0.4 + 0.6 * m.hot) : o.sec;
     g.fillText(txt, 0, 0);
     setBlur(g, 0);
-    if (m.a > 0 && m.a < m.dur + m.life) { // the glow runs through the word one letter after another
+    if ((m.a > 0 && m.a < m.dur + m.life) || m.beat > 0.05) { // the glow runs through the word one letter after another, and kicks on the beat
       const ch = [...txt], n = ch.length, base = g.globalAlpha;
       let x = -g.measureText(txt).width / 2;
       g.globalCompositeOperation = 'lighter'; g.textAlign = 'left'; g.fillStyle = o.hl; g.shadowColor = o.hl;
       for (let i = 0; i < n; i++) {
-        const e = flare((m.a - (i / n) * m.dur) / m.life);
+        const e = Math.min(1.2, flare((m.a - (i / n) * m.dur) / m.life) + (m.beat || 0) * 0.35);
         if (e > 0.01) { g.globalAlpha = base * 0.5 * e; g.shadowBlur = fs * 0.5 * e; g.fillText(ch[i], x, 0); }
         x += g.measureText(ch[i]).width;
       }
@@ -207,7 +209,7 @@ const Stage = (() => {
         continue;
       }
       R.forEach((r, ri) => r.items.forEach((it) => { // words drop onto the wall: from big to their size, with a bounce
-        const m = motion(it.w, pos, seed + line.words.indexOf(it.w) * 7919, { act: 1.12, s0: 2.1, hideWaiting: true });
+        const m = motion(it.w, pos, seed + line.words.indexOf(it.w) * 7919, { act: 1, s0: 2.1, hideWaiting: true, beat: c.beat * 0.6 });
         drawWord(g, it.w.w, -r.width / 2 + it.x + it.width / 2, y0 + ri * lh, fs, m, o, 800);
       }));
     }
@@ -228,7 +230,7 @@ const Stage = (() => {
       const R = []; let row = { items: [], width: 0, hgt: 0 };
       for (const x of up) {
         const fs = base * fit * x.k; g.font = font(o, fs, 900);
-        const ww = g.measureText(x.txt).width, gap = row.items.length ? fs * 0.22 : 0;
+        const ww = g.measureText(x.txt).width, gap = row.items.length ? fs * 0.3 : 0;
         if (row.items.length && row.width + gap + ww > maxW) { R.push(row); row = { items: [], width: 0, hgt: 0 }; }
         const g2 = row.items.length ? gap : 0;
         row.items.push({ ...x, fs, x: row.width + g2, ww }); row.width += g2 + ww; row.hgt = Math.max(row.hgt, fs); if (x.w.cjk) row.cjk = true;
@@ -252,7 +254,7 @@ const Stage = (() => {
     for (const r of R) {
       const by = y + r.base;
       for (const it of r.items) {
-        const m = motion(it.w, pos, seed + it.i * 7919, { act: 1.05, restRot: 0.035 });
+        const m = motion(it.w, pos, seed + it.i * 7919, { act: 1.02, restRot: 0.035, beat: c.beat * 0.6 });
         m.blur += exBlur;
         drawWord(g, it.txt, x0 + it.x + it.ww / 2, by, it.fs, m, o, 900);
       }
@@ -268,18 +270,23 @@ const Stage = (() => {
     if (idx < 0) return;
     const cur = F[idx], f = ease(frac(cur, pos) * 2.5);
     s.smooth = s.smooth == null ? idx : s.smooth + (idx - 1 + f - s.smooth) * Math.min(1, c.dt * 12);
+    s.wob = (s.wob || 0) + c.dt;
     const px = Math.min(w, h) * 0.11 * o.size, cy = h / 2;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    for (let k = -3; k <= 3; k++) {
+    g.textBaseline = 'middle';
+    for (let k = -4; k <= 4; k++) {
       const i = Math.round(s.smooth) + k; const W = F[i]; if (!W) continue;
       const d = i - s.smooth - 1; // 0 = word being sung
-      const bulge = Math.exp(-d * d * 0.8), sc = 0.42 + bulge * 1.0;
+      const bulge = Math.exp(-d * d * 0.8), sc = 0.42 + bulge * (1.0 + c.beat * 0.08);
       const y = cy + Math.sign(d) * Math.pow(Math.abs(d), 0.8) * px * 1.05;
-      g.save(); g.globalAlpha = Math.max(0, Math.exp(-d * d * 0.35) * (W.li === cur.li || Math.abs(d) < 1.2 ? 1 : 0.6));
-      g.translate(w / 2, y); g.scale(sc * (1 + bulge * 0.12), sc); // horizontal bulge = lens
-      g.font = font(o, px, 900); g.fillStyle = i <= idx ? (i === idx ? o.hl : o.text) : o.sec;
+      const m = motion(W, pos, hash(W.w) + i * 7919, { act: 1, s0: 1, beat: c.beat * bulge });
+      // the lens: sharp in the middle, softer and dimmer towards the edges, a slight sway off-centre
+      m.scale = sc * (1 + (m.beat || 0) * 0.045); m.dx = 0; m.dy = 0;
+      m.rot = Math.sin(s.wob * 0.9 + i * 1.7) * 0.035 * (1 - bulge);
+      m.blur = Math.min(0.09, Math.abs(d) * 0.022);
+      m.alpha = Math.max(0, Math.exp(-d * d * 0.35) * (W.li === cur.li || Math.abs(d) < 1.2 ? 1 : 0.6));
       const txt = icons && W.icon ? `${W.icon} ${W.w}` : W.w;
-      g.fillText(txt, 0, 0); g.restore();
+      g.save(); g.translate(w / 2, y); g.scale(1 + bulge * 0.12, 1); // horizontal bulge = lens
+      drawWord(g, txt, 0, 0, px, m, o, 900); g.restore();
     }
   }
   function Visual(g, w, h, c, o) {
@@ -288,7 +295,7 @@ const Stage = (() => {
     g.save(); g.textBaseline = 'middle';
     const exBlur = exitStage(g, w, h, st.exit);
     line.words.forEach((W, k) => {
-      const m = motion(W, pos, seed + k * 7919, { act: 1.1, s0: 0.6 }); m.blur += exBlur;
+      const m = motion(W, pos, seed + k * 7919, { act: 1.1, s0: 0.6, beat: c.beat }); m.blur += exBlur;
       const y = h / 2 - ((n - 1) * lh) / 2 + k * lh;
       drawWord(g, W.w, w / 2, y, px, m, o, 800);
       if (W.icon && m.a > 0) {
@@ -300,224 +307,352 @@ const Stage = (() => {
   }
 
   /* ================= MOTION ================= */
+  // An editor that types the song: the view scrolls smoothly, the caret glides, fresh letters flash as they land,
+  // the rest of the line waits as faint "autocomplete" ghost text, and the caret pulses with the beat.
   function Codestyle(g, w, h, c, o, icons) {
-    const { L, li, pos } = c, show = 7, first = Math.max(0, li - show + 1);
-    // fit the longest visible line to the width, like an editor zoomed out
+    const s = S(g), { L, li, pos } = c, show = 7, first = Math.max(0, li - show + 1);
     let px = Math.max(10, Math.min(w, h) * 0.036 * o.size);
-    g.font = `500 ${px}px Consolas, "Cascadia Code", monospace`;
+    const mono = (p) => `500 ${p}px Consolas, "Cascadia Code", monospace`;
+    g.font = mono(px);
     let longest = 0;
     for (let i = first; i <= li; i++) if (L[i]) longest = Math.max(longest, g.measureText(`999 lyric[${i}] = "${L[i].words.map((x) => x.w).join(' ')}";  // ✨✨`).width);
     if (longest > w * 0.88) px = Math.max(8, px * (w * 0.88) / longest);
     const lh = px * 1.6;
-    g.font = `500 ${px}px Consolas, "Cascadia Code", monospace`; g.textBaseline = 'middle'; g.textAlign = 'left';
+    g.font = mono(px); g.textBaseline = 'middle'; g.textAlign = 'left';
     const x0 = w * 0.05, gut = px * 3.2;
-    let y = h / 2 - ((Math.min(show, li + 1) - 1) * lh) / 2;
-    for (let i = first; i <= li; i++) {
-      const line = L[i]; if (!line) continue;
-      const isCur = i === li;
-      let typed = line.text.length;
-      if (isCur) { typed = 0; for (const W of line.words) { const f = frac(W, pos); if (f <= 0) break; typed += Math.round(W.w.length * f) + 1; } typed = Math.min(line.text.replace(/<[^>]+>/g, '').length, typed); }
-      const clean = line.words.map((x) => x.w).join(line.words.some((x) => x.cjk) ? '' : ' ');
-      const str = clean.slice(0, typed);
-      g.globalAlpha = isCur ? 1 : 0.45 + 0.1 * (i - first) / show;
-      g.fillStyle = o.sec; g.fillText(String(i + 1).padStart(3, ' '), x0, y);
+    const sp = spring((pos - L[li].t) * 0.9), rowsN = Math.min(show, li + 1);
+    const shift = li === 0 ? 0 : li + 1 > show ? lh : lh / 2;
+    let y = h / 2 - ((rowsN - 1) * lh) / 2 + (1 - sp) * shift;
+    const from = li + 1 > show && sp < 1 ? first - 1 : first;
+    if (from < first) y -= lh;
+    // the current line's highlight bar fades in, like an editor's cursor line
+    g.fillStyle = rgba(o.hl, 0.07 * sp); g.fillRect(0, y + (li - from) * lh - lh / 2, w, lh);
+    for (let i = from; i <= li; i++) {
+      const line = L[i]; if (!line) { y += lh; continue; }
+      const isCur = i === li, cjk = line.words.some((x) => x.cjk);
+      const clean = line.words.map((x) => x.w).join(cjk ? '' : ' ');
+      g.save();
+      g.globalAlpha = (isCur ? 1 : 0.42 + 0.12 * (i - first) / show) * (i < first ? 1 - sp : 1);
+      if (!isCur) setBlur(g, Math.min(1.2, (li - i) * 0.18));
+      g.fillStyle = isCur ? mix(o.sec, o.hl, c.beat * 0.8) : o.sec; g.fillText(String(i + 1).padStart(3, ' '), x0, y);
       let x = x0 + gut;
       const seg = (t, col) => { g.fillStyle = col; g.fillText(t, x, y); x += g.measureText(t).width; };
-      seg('lyric', '#c792ea'); seg('[', o.sec); seg(String(i), '#f78c6c'); seg('] = ', o.sec); seg('"', '#c3e88d'); seg(str, isCur ? o.hl : '#c3e88d');
-      if (!isCur || typed >= clean.length) seg('";', '#c3e88d');
-      if (icons) { const ic = line.words.filter((W) => W.icon && W.t <= pos).map((W) => W.icon).join(' '); if (ic) seg('  // ' + ic, '#546e7a'); }
-      if (isCur && Math.floor(performance.now() / 450) % 2 === 0) { g.fillStyle = '#ff3b4e'; g.fillRect(x + 2, y - px * 0.6, px * 0.55, px * 1.2); }
+      seg('lyric', '#c792ea'); seg('[', o.sec); seg(String(i), '#f78c6c'); seg('] = ', o.sec); seg('"', '#c3e88d');
+      if (!isCur) { seg(clean, '#c3e88d'); seg('";', '#c3e88d'); }
+      else {
+        // letter timings across the line; each letter lands with a short flash
+        const chars = []; line.words.forEach((W, k) => { const n = [...W.w].length; [...W.w].forEach((ch, j) => chars.push({ ch, t: W.t + (j / n) * (W.end - W.t) })); if (!cjk && k < line.words.length - 1) chars.push({ ch: ' ', t: W.end }); });
+        let caretX = x, typedAll = true, lastT = -9;
+        for (const C of chars) {
+          const cw = g.measureText(C.ch).width, age = pos - C.t;
+          if (age < 0) { g.fillStyle = rgba(o.sec, 0.32); g.fillText(C.ch, x, y); typedAll = false; x += cw; continue; } // ghost text
+          const fl = Math.max(0, 1 - age / 0.45);
+          g.fillStyle = fl > 0 ? mix('#c3e88d', '#ffffff', fl) : o.hl;
+          if (fl > 0) { g.shadowColor = o.hl; g.shadowBlur = px * 0.8 * fl; }
+          g.fillText(C.ch, x, y - fl * px * 0.12); g.shadowBlur = 0;
+          x += cw; caretX = x; lastT = C.t;
+        }
+        if (typedAll) seg('";', '#c3e88d');
+        if (icons) { const ic = line.words.filter((W) => W.icon && W.t <= pos).map((W) => W.icon).join(' '); if (ic) seg('  // ' + ic, '#546e7a'); }
+        // caret glides to where the typing is; solid while typing, blinking when idle, swelling on the beat
+        s.cx = s.cx == null || s.li !== li ? caretX : s.cx + (caretX - s.cx) * Math.min(1, c.dt * 18); s.li = li;
+        const idle = pos - lastT > 0.6;
+        if (!idle || Math.floor(performance.now() / 450) % 2 === 0) {
+          const cwid = px * (0.14 + c.beat * 0.14); // a thin insert caret, so the ghost text after it stays readable g.fillStyle = '#ff3b4e'; g.shadowColor = '#ff3b4e'; g.shadowBlur = px * (0.4 + c.beat);
+          g.fillRect(s.cx + 2, y - px * 0.6, cwid, px * 1.2); g.shadowBlur = 0;
+        }
+      }
+      setBlur(g, 0); g.restore();
       y += lh;
     }
-    g.globalAlpha = 1;
   }
+  // A line that grows across the screen: curved branches, a glowing tip, nodes that pop with a ripple,
+  // the next couple of nodes waiting as faint dots, older branches fading out with age.
   function Branches(g, w, h, c, o) {
     const s = S(g), { L, li, pos } = c;
     if (s.L !== L) {
       s.L = L; s.nodes = []; const r = rng(hash(L.map((x) => x.text).join('|')) || 7); let x = 0, y = 0, dir = 0;
-      L.forEach((line, i) => { dir += (r() - 0.5) * 1.6; line.words.forEach((W, k) => { const step = 70 + r() * 40; dir += (r() - 0.5) * 0.5; x += Math.cos(dir) * step; y += Math.sin(dir) * step * 0.7; s.nodes.push({ x, y, W, li: i, k }); }); });
+      L.forEach((line, i) => { dir += (r() - 0.5) * 1.6; line.words.forEach((W, k) => { const step = 70 + r() * 40; dir += (r() - 0.5) * 0.5; x += Math.cos(dir) * step; y += Math.sin(dir) * step * 0.7; s.nodes.push({ x, y, W, li: i, k, bend: (r() - 0.5) * 0.5 }); }); });
       s.cam = null;
     }
-    const sc = o.size * Math.min(w, h) / 600;
+    const sc = o.size * Math.min(w, h) / 600 * (1 + c.beat * 0.02);
     const nodes = s.nodes; let last = null;
     for (const n of nodes) if (n.W.t <= pos) last = n;
     if (!last) return;
-    const tgt = { x: last.x, y: last.y };
-    s.cam = s.cam ? { x: s.cam.x + (tgt.x - s.cam.x) * Math.min(1, c.dt * 2.5), y: s.cam.y + (tgt.y - s.cam.y) * Math.min(1, c.dt * 2.5) } : tgt;
+    s.cam = s.cam ? { x: s.cam.x + (last.x - s.cam.x) * Math.min(1, c.dt * 2.2), y: s.cam.y + (last.y - s.cam.y) * Math.min(1, c.dt * 2.2) } : { x: last.x, y: last.y };
     g.save(); g.translate(w / 2 - s.cam.x * sc, h / 2 - s.cam.y * sc); g.scale(sc, sc);
     g.lineCap = 'round';
+    const ageA = (n) => [1, 0.42, 0.2, 0.08][li - n.li] || 0;
     for (let i = 1; i < nodes.length; i++) {
-      const a = nodes[i - 1], b = nodes[i]; if (b.li < li - 2 || a.li > li) continue;
-      if (b.W.t > pos) continue;
-      g.strokeStyle = rgba(o.hl, b.li === li ? 0.9 : 0.3); g.lineWidth = 2.5;
-      const p = b.W.t <= pos ? ease((pos - b.W.t) / 0.25) : 0;
-      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(a.x + (b.x - a.x) * p, a.y + (b.y - a.y) * p); g.stroke();
+      const a = nodes[i - 1], b = nodes[i]; if (b.li < li - 3 || a.li > li) continue;
+      const on = b.li === li, waiting = b.W.t > pos;
+      if (waiting && !(on && b.k <= (last.li === li ? last.k : -1) + 2)) continue;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, cx = mx - (b.y - a.y) * b.bend, cy = my + (b.x - a.x) * b.bend;
+      if (waiting) { // the road ahead, faint and dotted
+        g.setLineDash([3, 7]); g.strokeStyle = rgba(o.sec, 0.35); g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(cx, cy, b.x, b.y); g.stroke(); g.setLineDash([]);
+        continue;
+      }
+      const p = smooth((pos - b.W.t) / 0.3);
+      // partial quadratic (de Casteljau) so the branch really grows along its curve
+      const q1x = a.x + (cx - a.x) * p, q1y = a.y + (cy - a.y) * p, ex = q1x + ((cx + (b.x - cx) * p) - q1x) * p, ey = q1y + ((cy + (b.y - cy) * p) - q1y) * p;
+      g.globalAlpha = ageA(b); g.strokeStyle = on ? o.hl : o.sec; g.lineWidth = on ? 3 : 2;
+      if (on) { g.shadowColor = o.hl; g.shadowBlur = 10; }
+      g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(q1x, q1y, ex, ey); g.stroke(); g.shadowBlur = 0;
+      if (p < 1) { g.fillStyle = '#fff'; g.shadowColor = o.hl; g.shadowBlur = 22; g.beginPath(); g.arc(ex, ey, 4.5, 0, 7); g.fill(); g.shadowBlur = 0; }
     }
-    g.textAlign = 'center'; g.textBaseline = 'bottom';
+    g.globalAlpha = 1; g.textBaseline = 'bottom';
     for (const n of nodes) {
-      if (n.li < li - 2 || n.li > li || n.W.t > pos) continue;
-      const on = n.li === li, a = ease((pos - n.W.t) / 0.3);
-      g.globalAlpha = on ? 1 : 0.35;
-      g.fillStyle = on ? o.hl : o.sec; g.shadowColor = o.hl; g.shadowBlur = on ? 18 * a : 0;
-      g.beginPath(); g.arc(n.x, n.y, 6 + a * 2, 0, 7); g.fill(); g.shadowBlur = 0;
-      g.font = font(o, 26, 700); g.fillStyle = on ? colorOf(o, n.W, pos) : o.sec; g.fillText(n.W.w, n.x, n.y - 14);
+      if (n.li < li - 3 || n.li > li) continue;
+      const on = n.li === li, age = pos - n.W.t;
+      if (age < 0) { if (on && n.k <= (last.li === li ? last.k : -1) + 2) { g.globalAlpha = 0.25; g.fillStyle = o.sec; g.beginPath(); g.arc(n.x, n.y, 3, 0, 7); g.fill(); } continue; }
+      const pop = spring(age * 1.2);
+      g.globalAlpha = ageA(n);
+      if (on && age < 0.7) { g.strokeStyle = rgba(o.hl, 1 - age / 0.7); g.lineWidth = 2; g.beginPath(); g.arc(n.x, n.y, 6 + age * 46, 0, 7); g.stroke(); }
+      g.fillStyle = on ? o.hl : o.sec; g.shadowColor = o.hl; g.shadowBlur = on ? 14 + c.beat * 16 : 0;
+      g.beginPath(); g.arc(n.x, n.y, Math.max(0.1, (6 + (on ? c.beat * 3 : 0)) * pop), 0, 7); g.fill(); g.shadowBlur = 0;
+      const m = motion(n.W, pos, hash(n.W.w) + n.k * 7919 + n.li, { act: 1.08, s0: 0.5, beat: on ? c.beat : 0 });
+      m.alpha *= ageA(n); drawWord(g, n.W.w, n.x, n.y - 14, 26, m, o, 700);
     }
     g.restore(); g.globalAlpha = 1;
   }
+  // A spider web that slowly turns and breathes. Each word spins a new strand (the spider runs at its tip),
+  // older rings glide inward and fade, threads tremble on the beat, dew glints where they meet.
   function Web(g, w, h, c, o) {
-    const { L, li, pos } = c, cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.46 * o.size, spokes = 12;
+    const s = S(g); s.rot = (s.rot || 0) + c.dt * 0.04;
+    const { L, li, pos } = c, R = Math.min(w, h) * 0.4 * o.size, spokes = 12, t = performance.now() / 1000;
+    const glide = 1 - spring(pos - L[li].t);
+    g.save(); g.translate(w / 2, h / 2); g.rotate(s.rot);
     g.strokeStyle = rgba(o.sec, 0.35); g.lineWidth = 1;
-    for (let k = 0; k < spokes; k++) { const a = (k / spokes) * Math.PI * 2; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R); g.stroke(); }
-    for (let d = 3; d >= 0; d--) {
+    for (let k = 0; k < spokes; k++) {
+      const a = (k / spokes) * Math.PI * 2, wob = Math.sin(t * 3 + k * 1.3) * R * 0.025 * (0.3 + c.beat);
+      const ex = Math.cos(a) * R, ey = Math.sin(a) * R, mx = ex / 2 - Math.sin(a) * wob, my = ey / 2 + Math.cos(a) * wob;
+      g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(mx, my, ex, ey); g.stroke();
+    }
+    for (let d = 4; d >= 0; d--) {
       const line = L[li - d]; if (!line) continue;
-      const r = R * (0.92 - d * 0.2), n = line.words.length;
+      const dd = d ? d - glide : 0, r = R * (0.92 - dd * 0.2); if (r < R * 0.1) continue;
+      const fade = d ? Math.max(0, 1 - dd * 0.3) : 1, n = line.words.length;
       line.words.forEach((W, k) => {
         if (W.t > pos) return;
         const a0 = (k / n) * Math.PI * 2 - Math.PI / 2, a1 = ((k + 1) / n) * Math.PI * 2 - Math.PI / 2;
-        const p = d ? 1 : ease((pos - W.t) / 0.3);
-        g.strokeStyle = d ? rgba(o.sec, 0.5) : o.hl; g.lineWidth = d ? 1.2 : 2.2;
-        const x0 = cx + Math.cos(a0) * r, y0 = cy + Math.sin(a0) * r, x1 = cx + Math.cos(a1) * r, y1 = cy + Math.sin(a1) * r;
-        g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(cx + Math.cos((a0 + a1) / 2) * r * 0.9, cy + Math.sin((a0 + a1) / 2) * r * 0.9, x0 + (x1 - x0) * p, y0 + (y1 - y0) * p); g.stroke();
-        if (!d) {
-          const am = (a0 + a1) / 2, lx = cx + Math.cos(am) * (r + 26 * o.size), ly = cy + Math.sin(am) * (r + 26 * o.size);
-          g.font = font(o, Math.min(w, h) * 0.035 * o.size, 700); g.textAlign = 'center'; g.textBaseline = 'middle';
-          g.globalAlpha = p; g.fillStyle = colorOf(o, W, pos); g.fillText(W.w, lx, ly); g.globalAlpha = 1;
+        const p = d ? 1 : smooth((pos - W.t) / 0.35), sag = 0.9 - (d ? 0 : c.beat * 0.03) + Math.sin(t * 2 + k) * 0.01;
+        const x0 = Math.cos(a0) * r, y0 = Math.sin(a0) * r, x1 = Math.cos(a1) * r, y1 = Math.sin(a1) * r;
+        const qx = Math.cos((a0 + a1) / 2) * r * sag, qy = Math.sin((a0 + a1) / 2) * r * sag;
+        const q1x = x0 + (qx - x0) * p, q1y = y0 + (qy - y0) * p, ex = q1x + ((qx + (x1 - qx) * p) - q1x) * p, ey = q1y + ((qy + (y1 - qy) * p) - q1y) * p;
+        g.globalAlpha = fade; g.strokeStyle = d ? rgba(o.sec, 0.55) : o.hl; g.lineWidth = d ? 1.2 : 2.2;
+        if (!d) { g.shadowColor = o.hl; g.shadowBlur = 8 + c.beat * 10; }
+        g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(q1x, q1y, ex, ey); g.stroke(); g.shadowBlur = 0;
+        const dew = 0.5 + 0.5 * Math.sin(t * 2.4 + k * 2.1 + d);
+        g.fillStyle = rgba('#ffffff', (0.25 + 0.5 * dew) * fade); g.beginPath(); g.arc(x0, y0, 1.6 + dew, 0, 7); g.fill();
+        if (!d && p < 1) { g.fillStyle = '#fff'; g.shadowColor = o.hl; g.shadowBlur = 16; g.beginPath(); g.arc(ex, ey, 3.5, 0, 7); g.fill(); g.shadowBlur = 0; }
+        if (!d) { // the word hangs just outside its strand, kept upright while the web turns
+          const am = (a0 + a1) / 2, lx = Math.cos(am) * (r + 26 * o.size), ly = Math.sin(am) * (r + 26 * o.size);
+          const m = motion(W, pos, hash(W.w) + k * 7919, { act: 1.1, s0: 0.5, beat: c.beat });
+          g.save(); g.translate(lx, ly); g.rotate(-s.rot); g.textBaseline = 'middle'; g.globalAlpha = 1;
+          drawWord(g, W.w, 0, 0, Math.min(w, h) * 0.035 * o.size, m, o, 700); g.restore();
         }
       });
     }
+    g.restore(); g.globalAlpha = 1;
   }
+  // A night sky: stars drift and twinkle (brighter on the beat), each word ignites a star with a starburst,
+  // comets draw the lines between them, the upcoming stars wait dimly, and the old constellation floats away.
   function Constellation(g, w, h, c, o) {
-    const s = S(g), { L, li, pos } = c;
-    if (!s.bg || s.bw !== w) { s.bw = w; const r = rng(42); s.bg = Array.from({ length: 140 }, () => ({ x: r() * w, y: r() * h, z: r() })); }
-    for (const st of s.bg) { g.fillStyle = rgba('#ffffff', 0.15 + st.z * 0.4 * (0.6 + 0.4 * Math.sin(performance.now() / 700 + st.x))); g.fillRect(st.x, st.y, 1.2 + st.z, 1.2 + st.z); }
+    const s = S(g), { L, li, pos } = c, t = performance.now() / 1000;
+    if (!s.bg || s.bw !== w || s.bh !== h) { s.bw = w; s.bh = h; const r = rng(42); s.bg = Array.from({ length: 160 }, () => ({ x: r() * w, y: r() * h, z: r() })); }
+    for (const st of s.bg) {
+      const x = (st.x + t * (2 + st.z * 6)) % w, tw = 0.6 + 0.4 * Math.sin(t * 1.4 + st.x);
+      g.fillStyle = rgba('#ffffff', Math.min(1, (0.12 + st.z * 0.4 * tw) * (1 + c.beat * 0.8 * st.z))); g.fillRect(x, st.y, 1.1 + st.z, 1.1 + st.z);
+    }
+    const lay = (line, i) => { const r = rng(hash(line.text) + i), n = line.words.length; return line.words.map((W, k) => ({ W, k, x: w * (0.12 + (k / Math.max(1, n - 1)) * 0.76) + (r() - 0.5) * w * 0.06, y: h * (0.3 + r() * 0.4), up: 0.5 + r() })); };
     for (let d = 1; d >= 0; d--) {
       const line = L[li - d]; if (!line) continue;
-      const r = rng(hash(line.text) + li - d), n = line.words.length;
-      const pts = line.words.map((W, k) => ({ W, x: w * (0.12 + (k / Math.max(1, n - 1)) * 0.76) + (r() - 0.5) * w * 0.06, y: h * (0.3 + r() * 0.4) }));
-      const fade = d ? Math.max(0, 1 - (pos - L[li].t) / 1.2) : 1; if (fade <= 0) continue;
-      g.globalAlpha = fade;
+      const pts = lay(line, li - d), gone = d ? smooth((pos - L[li].t) / 1.4) : 0; if (gone >= 1) continue;
+      g.save(); g.globalAlpha = 1 - gone; if (gone) setBlur(g, gone * 3);
+      const lift = (p) => -gone * h * 0.08 * p.up;
       for (let k = 1; k < pts.length; k++) {
-        if (pts[k].W.t > pos) break; const p = ease((pos - pts[k].W.t) / 0.3);
-        g.strokeStyle = rgba(o.hl, 0.6); g.lineWidth = 1.4; g.beginPath(); g.moveTo(pts[k - 1].x, pts[k - 1].y); g.lineTo(pts[k - 1].x + (pts[k].x - pts[k - 1].x) * p, pts[k - 1].y + (pts[k].y - pts[k - 1].y) * p); g.stroke();
+        const A = pts[k - 1], B = pts[k];
+        if (B.W.t > pos) { if (!d) { g.setLineDash([2, 8]); g.strokeStyle = rgba(o.sec, 0.25); g.lineWidth = 1; g.beginPath(); g.moveTo(A.x, A.y); g.lineTo(B.x, B.y); g.stroke(); g.setLineDash([]); } continue; }
+        const p = smooth((pos - B.W.t) / 0.4), ex = A.x + (B.x - A.x) * p, ey = A.y + lift(A) + (B.y + lift(B) - A.y - lift(A)) * p;
+        g.strokeStyle = rgba(o.hl, 0.6); g.lineWidth = 1.4; g.beginPath(); g.moveTo(A.x, A.y + lift(A)); g.lineTo(ex, ey); g.stroke();
+        if (p < 1) { g.fillStyle = '#fff'; g.shadowColor = o.hl; g.shadowBlur = 18; g.beginPath(); g.arc(ex, ey, 3, 0, 7); g.fill(); g.shadowBlur = 0; }
       }
-      g.textAlign = 'center'; g.textBaseline = 'top';
       for (const p of pts) {
-        if (p.W.t > pos) continue; const a = ease((pos - p.W.t) / 0.3);
-        g.fillStyle = '#fff'; g.shadowColor = o.hl; g.shadowBlur = 16 * a; g.beginPath(); g.arc(p.x, p.y, 2.5 + a * 2.5, 0, 7); g.fill(); g.shadowBlur = 0;
-        g.font = font(o, Math.min(w, h) * 0.038 * o.size, 600); g.fillStyle = colorOf(o, p.W, pos); g.fillText(p.W.w, p.x, p.y + 10);
+        const age = pos - p.W.t, y = p.y + lift(p);
+        if (age < 0) { if (!d) { g.fillStyle = rgba('#ffffff', 0.22); g.beginPath(); g.arc(p.x, y, 1.8, 0, 7); g.fill(); } continue; }
+        const pop = spring(age * 1.2), burst = flare(age / 0.9), core = (2.5 + 2.5 * pop) * (1 + c.beat * 0.35);
+        if (burst > 0.01) { // four-point starburst
+          g.strokeStyle = rgba('#ffffff', burst * 0.9); g.lineWidth = 1.2; const L2 = 8 + 26 * burst;
+          g.beginPath(); g.moveTo(p.x - L2, y); g.lineTo(p.x + L2, y); g.moveTo(p.x, y - L2); g.lineTo(p.x, y + L2); g.stroke();
+        }
+        g.fillStyle = '#fff'; g.shadowColor = o.hl; g.shadowBlur = 12 + 14 * pop + c.beat * 12; g.beginPath(); g.arc(p.x, y, core, 0, 7); g.fill(); g.shadowBlur = 0;
+        const m = motion(p.W, pos, hash(p.W.w) + p.k * 7919, { act: 1.06, s0: 0.6, beat: d ? 0 : c.beat });
+        g.textBaseline = 'top'; drawWord(g, p.W.w, p.x, y + 12, Math.min(w, h) * 0.038 * o.size, m, o, 600);
       }
+      setBlur(g, 0); g.restore();
     }
     g.globalAlpha = 1;
   }
 
   /* ================= NATIVE DESIGN (keep their own colours) ================= */
+  // words that light up one by one, each easing from dim to bright with a tiny lift
   function words(g, line, pos, x, y, maxW, px, cOn, cOff, align = 'left') {
-    g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textBaseline = 'top';
-    const R = rows(g, line.words, maxW), lh = px * 1.3;
-    R.forEach((r, ri) => r.items.forEach((it) => { g.fillStyle = it.w.t <= pos ? cOn : cOff; g.textAlign = 'left'; g.fillText(it.w.w, (align === 'right' ? x - r.width : x) + it.x, y + ri * lh); }));
+    g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textBaseline = 'top'; g.textAlign = 'left';
+    const R = rows(g, line.words, maxW), lh = px * 1.3, base = g.globalAlpha;
+    R.forEach((r, ri) => r.items.forEach((it) => {
+      const k = smooth((pos - it.w.t) / 0.18), X = (align === 'right' ? x - r.width : x) + it.x, Y = y + ri * lh;
+      g.globalAlpha = base; g.fillStyle = cOff; if (k < 1) g.fillText(it.w.w, X, Y);
+      if (k > 0) { g.globalAlpha = base * k; g.fillStyle = cOn; g.fillText(it.w.w, X, Y - (1 - k) * px * 0.12); }
+    }));
+    g.globalAlpha = base;
     return { h: R.length * lh, w: Math.max(...R.map((r) => r.width), 0) };
   }
+  // A chat: bubbles pop out of their tail corner with a spring, the conversation glides up to make room,
+  // the typing dots bounce, and your own last message gets a "已送達".
   function Messages(g, w, h, c, o) {
-    const { L, li, pos } = c, px = Math.max(13, Math.min(w, h) * 0.042 * o.size), pad = px * 0.75, maxW = w * 0.62;
+    const { L, li, pos } = c, px = Math.max(13, Math.min(w, h) * 0.042 * o.size), pad = px * 0.75, maxW = w * 0.62, gap = px * 0.45;
     let y = h - px * 1.5;
-    const next = L[li + 1];
-    if (next && next.t - pos < 1.6 && next.t - pos > 0 && li >= 0) { // typing indicator
-      const side = (li + 1) % 2; const bw = px * 3.2, bh = px * 1.9; const bx = side ? w - bw - px : px;
+    const next = L[li + 1], tIn = pos - L[li].t, sp = spring(tIn * 1.1);
+    if (next && next.t - pos < 1.6 && next.t - pos > 0) { // typing indicator pops in too
+      const side = (li + 1) % 2, bw = px * 3.2, bh = px * 1.9, bx = side ? w - bw - px : px, k = spring((1.6 - (next.t - pos)) * 1.4);
+      g.save(); g.translate(side ? bx + bw : bx, y); g.scale(k, k); g.translate(-(side ? bx + bw : bx), -y);
       g.fillStyle = side ? '#0a84ff' : '#3a3a3c'; roundRect(g, bx, y - bh, bw, bh, bh / 2); g.fill();
-      for (let k = 0; k < 3; k++) { g.fillStyle = `rgba(255,255,255,${0.4 + 0.6 * Math.max(0, Math.sin(performance.now() / 180 - k))})`; g.beginPath(); g.arc(bx + bw * (0.3 + k * 0.2), y - bh / 2, px * 0.18, 0, 7); g.fill(); }
-      y -= bh + px * 0.6;
+      for (let d = 0; d < 3; d++) { const b = Math.max(0, Math.sin(performance.now() / 160 - d * 0.9)); g.fillStyle = `rgba(255,255,255,${0.45 + 0.55 * b})`; g.beginPath(); g.arc(bx + bw * (0.3 + d * 0.2), y - bh / 2 - b * px * 0.22, px * 0.18, 0, 7); g.fill(); }
+      g.restore(); y -= (bh + px * 0.6) * k;
     }
     for (let i = li; i >= 0 && y > 0; i--) {
-      const line = L[i], side = i % 2, me = side === 1;
+      const line = L[i], me = i % 2 === 1;
       g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
       const R = rows(g, line.words, maxW - pad * 2), bw = Math.max(...R.map((r) => r.width)) + pad * 2, bh = R.length * px * 1.3 + pad * 1.4;
-      const appear = i === li ? ease((pos - line.t) / 0.3) : 1;
-      const bx = me ? w - bw - px : px, by = y - bh + (1 - appear) * px;
-      g.globalAlpha = appear;
+      const isNew = i === li, k = isNew ? sp : 1, bx = me ? w - bw - px : px, by = y - bh;
+      g.save();
+      if (isNew) { const ox = me ? bx + bw : bx; g.translate(ox, y); g.scale(Math.max(0.01, 0.2 + 0.8 * k), Math.max(0.01, 0.2 + 0.8 * k)); g.translate(-ox, -y); g.globalAlpha = Math.min(1, tIn / 0.12); }
       g.fillStyle = me ? '#0a84ff' : '#3a3a3c'; roundRect(g, bx, by, bw, bh, px * 0.9); g.fill();
       words(g, line, pos, bx + pad, by + pad * 0.7, maxW - pad * 2, px, '#ffffff', 'rgba(255,255,255,.38)');
-      y = by - px * 0.45;
+      g.restore();
+      if (isNew && me && tIn > 0.6) { g.globalAlpha = smooth((tIn - 0.6) / 0.3) * 0.6; g.fillStyle = '#fff'; g.font = `500 ${px * 0.65}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText('已送達', bx + bw, y + px * 0.15); g.globalAlpha = 1; }
+      y -= (bh + gap) * k;
     }
     g.globalAlpha = 1;
   }
+  // A payments feed: the new row slides in and pushes the list down, its amount counts up, a spinner
+  // turns into a check mark that pops, the avatar bounces in.
   function Money(g, w, h, c, o) {
-    const { L, li, pos } = c, px = Math.max(12, Math.min(w, h) * 0.036 * o.size);
+    const { L, li, pos } = c, px = Math.max(12, Math.min(w, h) * 0.036 * o.size), tIn = pos - L[li].t, sp = spring(tIn * 1.1);
     g.fillStyle = '#ffffff'; g.font = `700 ${px * 1.4}px "Segoe UI", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText('Activity', px, px * 0.6);
     let y = px * 3;
     for (let i = li; i >= 0 && y < h; i--) {
-      const line = L[i], r = rng(hash(line.text)), amt = (5 + r() * 240).toFixed(2), incoming = r() > 0.6;
-      const appear = i === li ? ease((pos - line.t) / 0.35) : 1;
+      const line = L[i], r = rng(hash(line.text)), amt = 5 + r() * 240, incoming = r() > 0.6, isNew = i === li;
       g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
-      const textH = rows(g, line.words, w - px * 11).length * px * 1.3;
-      const rowH = Math.max(px * 3.6, textH + px * 2.5);
-      g.globalAlpha = appear;
-      g.fillStyle = i === li ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.03)'; roundRect(g, px * 0.5, y, w - px, rowH - px * 0.4, px * 0.7); g.fill();
-      const ini = (line.words[0] ? line.words[0].w[0] : '♪').toUpperCase();
-      g.fillStyle = `hsl(${hash(line.text) % 360} 70% 55%)`; g.beginPath(); g.arc(px * 2.2, y + rowH / 2 - px * 0.2, px * 1.1, 0, 7); g.fill();
-      g.fillStyle = '#fff'; g.font = `700 ${px}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ini, px * 2.2, y + rowH / 2 - px * 0.2);
+      const textH = rows(g, line.words, w - px * 11).length * px * 1.3, rowH = Math.max(px * 3.6, textH + px * 2.5);
+      g.save();
+      if (isNew) { g.translate(0, -(1 - sp) * rowH * 0.6); g.globalAlpha = Math.min(1, tIn / 0.2); }
+      g.fillStyle = isNew ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.03)'; roundRect(g, px * 0.5, y, w - px, rowH - px * 0.4, px * 0.7); g.fill();
+      const ini = (line.words[0] ? line.words[0].w[0] : '♪').toUpperCase(), cy = y + rowH / 2 - px * 0.2, av = isNew ? spring(tIn * 1.4) : 1;
+      g.fillStyle = `hsl(${hash(line.text) % 360} 70% 55%)`; g.beginPath(); g.arc(px * 2.2, cy, Math.max(0.1, px * 1.1 * av), 0, 7); g.fill();
+      g.fillStyle = '#fff'; g.font = `700 ${px}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ini, px * 2.2, cy);
       words(g, { words: line.words }, pos, px * 4, y + px * 0.55, w - px * 11, px, '#ffffff', 'rgba(255,255,255,.35)');
-      g.font = `500 ${px * 0.8}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(255,255,255,.5)'; g.textAlign = 'left'; g.textBaseline = 'bottom';
-      g.fillText(i === li ? 'Pending · now' : 'Completed', px * 4, y + rowH - px * 0.7);
+      g.font = `500 ${px * 0.8}px "Segoe UI", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'bottom';
+      const done = !isNew || tIn > 1.2, sy = y + rowH - px * 0.7;
+      if (done) {
+        const ck = isNew ? spring((tIn - 1.2) * 1.6) : 1;
+        g.save(); g.translate(px * 4.4, sy - px * 0.4); g.scale(ck, ck); g.strokeStyle = '#30d158'; g.lineWidth = px * 0.16; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(-px * 0.3, 0); g.lineTo(-px * 0.08, px * 0.22); g.lineTo(px * 0.32, -px * 0.25); g.stroke(); g.restore();
+        g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText('Completed', px * 5, sy);
+      } else {
+        const a = performance.now() / 120; g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = px * 0.12; g.beginPath(); g.arc(px * 4.4, sy - px * 0.4, px * 0.3, a, a + 4.2); g.stroke();
+        g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText('Pending · now', px * 5, sy);
+      }
+      const shown = isNew ? amt * smooth(tIn / 0.9) : amt;
       g.font = `700 ${px * 1.05}px "Segoe UI", sans-serif`; g.textAlign = 'right'; g.textBaseline = 'middle';
-      g.fillStyle = incoming ? '#30d158' : '#ffffff'; g.fillText(`${incoming ? '+' : '−'}$${amt}`, w - px * 1.2, y + rowH / 2 - px * 0.2);
-      y += rowH;
+      g.fillStyle = incoming ? '#30d158' : '#ffffff'; g.fillText(`${incoming ? '+' : '−'}$${shown.toFixed(2)}`, w - px * 1.2, cy);
+      g.restore();
+      y += isNew ? rowH * sp : rowH;
     }
     g.globalAlpha = 1;
   }
+  // A walk on a map: each line's pin drops in with a bounce and a ripple, the road ahead is a moving dashed
+  // line, your dot breathes (and pulses on the beat), the label card springs up from the bottom.
   function MapWalk(g, w, h, c, o) {
-    const s = S(g), { L, li, pos } = c;
+    const s = S(g), { L, li, pos } = c, t = performance.now() / 1000;
     if (s.L !== L) {
       s.L = L; const r = rng(hash(L.map((x) => x.text).join('|')) || 3); let x = 0, y = 0; s.path = [{ x, y }];
       L.forEach(() => { const steps = 2 + Math.floor(r() * 2); for (let k = 0; k < steps; k++) { if (r() > 0.5) x += (r() > 0.3 ? 1 : -1) * 120; else y += (r() > 0.4 ? -1 : 1) * 120; s.path.push({ x, y }); } s.path[s.path.length - 1].pin = true; });
       s.pins = s.path.filter((p) => p.pin); s.cam = null;
     }
-    const line = L[li], pin = s.pins[li] || s.pins[0];
+    const line = L[li], pin = s.pins[li] || s.pins[0], tIn = line ? pos - line.t : 9;
     const pinIdx = s.path.indexOf(pin), prevIdx = li > 0 ? s.path.indexOf(s.pins[li - 1]) : 0;
     const prog = line ? Math.min(1, (pos - line.t) / Math.max(0.5, (line.words.at(-1).end - line.t))) : 0;
-    const segs = Math.max(1, pinIdx - prevIdx), fi = prevIdx + prog * segs, a = s.path[Math.floor(fi)], b = s.path[Math.min(s.path.length - 1, Math.floor(fi) + 1)], ff = fi - Math.floor(fi);
+    const segs = Math.max(1, pinIdx - prevIdx), fi = prevIdx + smooth(prog) * segs, a = s.path[Math.floor(fi)], b = s.path[Math.min(s.path.length - 1, Math.floor(fi) + 1)], ff = fi - Math.floor(fi);
     const me = { x: a.x + (b.x - a.x) * ff, y: a.y + (b.y - a.y) * ff };
     s.cam = s.cam ? { x: s.cam.x + (me.x - s.cam.x) * Math.min(1, c.dt * 3), y: s.cam.y + (me.y - s.cam.y) * Math.min(1, c.dt * 3) } : me;
     const sc = Math.min(w, h) / 520 * o.size;
     g.fillStyle = '#1c1f26'; roundRect(g, 0, 0, w, h, 18); g.fill();
     g.save(); roundRect(g, 0, 0, w, h, 18); g.clip();
     g.translate(w / 2 - s.cam.x * sc, h / 2 - s.cam.y * sc); g.scale(sc, sc);
-    // streets
     const gx0 = Math.floor((s.cam.x - w / sc) / 120) * 120, gy0 = Math.floor((s.cam.y - h / sc) / 120) * 120;
     g.fillStyle = '#2a2f3a'; for (let x = gx0; x < s.cam.x + w / sc; x += 120) for (let y = gy0; y < s.cam.y + h / sc; y += 120) roundRect(g, x + 10, y + 10, 100, 100, 8), g.fill();
     g.strokeStyle = '#3d4452'; g.lineWidth = 2; for (let x = gx0; x < s.cam.x + w / sc; x += 120) { g.beginPath(); g.moveTo(x, gy0); g.lineTo(x, s.cam.y + h / sc); g.stroke(); }
+    // road ahead to this line's pin: a dashed line that flows towards it
+    g.strokeStyle = 'rgba(10,132,255,.55)'; g.lineWidth = 5; g.lineCap = 'round'; g.setLineDash([2, 12]); g.lineDashOffset = -t * 30;
+    g.beginPath(); g.moveTo(me.x, me.y); for (let i = Math.floor(fi) + 1; i <= pinIdx; i++) g.lineTo(s.path[i].x, s.path[i].y); g.stroke(); g.setLineDash([]);
     // walked route
-    g.strokeStyle = '#0a84ff'; g.lineWidth = 7; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); g.moveTo(s.path[0].x, s.path[0].y);
+    g.strokeStyle = '#0a84ff'; g.lineWidth = 7; g.lineJoin = 'round'; g.beginPath(); g.moveTo(s.path[0].x, s.path[0].y);
     for (let i = 1; i <= Math.floor(fi); i++) g.lineTo(s.path[i].x, s.path[i].y); g.lineTo(me.x, me.y); g.stroke();
-    s.pins.forEach((p, i) => { if (i > li) return; g.fillStyle = '#ff375f'; g.beginPath(); g.arc(p.x, p.y - 18, 10, 0, 7); g.fill(); g.beginPath(); g.moveTo(p.x - 7, p.y - 13); g.lineTo(p.x, p.y); g.lineTo(p.x + 7, p.y - 13); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(p.x, p.y - 18, 4, 0, 7); g.fill(); });
+    s.pins.forEach((p, i) => {
+      if (i > li) return;
+      const dt = i === li ? tIn : 9, drop = -(1 - spring(dt * 1.3)) * 70;
+      if (dt < 0.9) { g.strokeStyle = `rgba(255,55,95,${1 - dt / 0.9})`; g.lineWidth = 2; g.beginPath(); g.ellipse(p.x, p.y, 4 + dt * 40, (4 + dt * 40) * 0.45, 0, 0, 7); g.stroke(); }
+      g.save(); g.translate(0, drop); g.globalAlpha = Math.min(1, dt / 0.15);
+      g.fillStyle = '#ff375f'; g.beginPath(); g.arc(p.x, p.y - 18, 10, 0, 7); g.fill(); g.beginPath(); g.moveTo(p.x - 7, p.y - 13); g.lineTo(p.x, p.y); g.lineTo(p.x + 7, p.y - 13); g.fill();
+      g.fillStyle = '#fff'; g.beginPath(); g.arc(p.x, p.y - 18, 4, 0, 7); g.fill(); g.restore();
+    });
+    const halo = 16 + 6 * (0.5 + 0.5 * Math.sin(t * 2.5)) + c.beat * 10;
+    g.fillStyle = 'rgba(10,132,255,.22)'; g.beginPath(); g.arc(me.x, me.y, halo, 0, 7); g.fill();
     g.fillStyle = '#fff'; g.beginPath(); g.arc(me.x, me.y, 11, 0, 7); g.fill(); g.fillStyle = '#0a84ff'; g.beginPath(); g.arc(me.x, me.y, 7.5, 0, 7); g.fill();
     g.restore();
-    if (line) { // label card
-      const px = Math.max(13, Math.min(w, h) * 0.04 * o.size);
+    if (line) { // label card springs up
+      const px = Math.max(13, Math.min(w, h) * 0.04 * o.size), k = spring(tIn * 1.1);
       g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
       const R = rows(g, line.words, w * 0.8), bw = Math.max(...R.map((r) => r.width)) + px * 1.6, bh = R.length * px * 1.3 + px * 1.2;
+      g.save(); g.translate(0, (1 - k) * (bh + px * 2)); g.globalAlpha = Math.min(1, tIn / 0.15);
       g.fillStyle = 'rgba(28,28,30,.92)'; roundRect(g, (w - bw) / 2, h - bh - px, bw, bh, px * 0.8); g.fill();
       words(g, line, pos, (w - bw) / 2 + px * 0.8, h - bh - px + px * 0.6, w * 0.8, px, '#ffffff', 'rgba(255,255,255,.35)');
+      g.restore();
     }
   }
+  // A lock screen: each new notification drops in from the top with a spring and comes into focus, the
+  // older ones get pushed down and settle into a stack, the clock's colon blinks.
   function Notifications(g, w, h, c, o) {
-    const { L, li, pos } = c, px = Math.max(12, Math.min(w, h) * 0.036 * o.size), now = new Date();
+    const { L, li, pos } = c, px = Math.max(12, Math.min(w, h) * 0.036 * o.size), now = new Date(), tIn = pos - L[li].t, sp = spring(tIn * 1.1);
     g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = 'rgba(255,255,255,.92)';
     g.font = `600 ${px * 1.1}px "Segoe UI", "Microsoft JhengHei", sans-serif`; g.fillText(now.toLocaleDateString('zh-TW', { weekday: 'long', month: 'long', day: 'numeric' }), w / 2, px * 0.6);
-    g.font = `700 ${px * 4.2}px "Segoe UI Variable Display", "Segoe UI", sans-serif`; g.fillText(now.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }), w / 2, px * 2);
+    const hh = String(now.getHours()).padStart(2, '0'), mm = String(now.getMinutes()).padStart(2, '0');
+    g.font = `700 ${px * 4.2}px "Segoe UI Variable Display", "Segoe UI", sans-serif`; { // the colon blinks without moving the digits
+      const full = g.measureText(hh + ':' + mm).width, hw = g.measureText(hh).width, cw2 = g.measureText(':').width, x = w / 2 - full / 2; g.textAlign = 'left';
+      g.fillText(hh, x, px * 2); g.fillText(mm, x + hw + cw2, px * 2);
+      g.globalAlpha = 0.35 + 0.65 * (0.5 + 0.5 * Math.cos(performance.now() / 1000 * Math.PI * 2)); g.fillText(':', x + hw, px * 2); g.globalAlpha = 1; g.textAlign = 'center'; }
     let y = px * 7.2; const cw = Math.min(w - px * 2, px * 26), cx = (w - cw) / 2;
     for (let i = li, n = 0; i >= 0 && n < 4; i--, n++) {
-      const line = L[i]; const appear = i === li ? ease((pos - line.t) / 0.35) : 1;
+      const line = L[i], isNew = i === li;
       if (n === 3) { g.globalAlpha = 0.5; g.fillStyle = 'rgba(60,60,67,.6)'; roundRect(g, cx + px, y, cw - px * 2, px * 1.2, px * 0.6); g.fill(); break; }
       g.font = `600 ${px}px "Segoe UI", "Microsoft JhengHei", sans-serif`;
       const R = rows(g, line.words, cw - px * 5), ch = R.length * px * 1.3 + px * 2.6;
-      g.globalAlpha = appear; const yy = y - (1 - appear) * px * 2;
-      g.fillStyle = 'rgba(40,40,46,.78)'; roundRect(g, cx, yy, cw, ch, px * 1.1); g.fill();
-      g.fillStyle = o.hl; roundRect(g, cx + px * 0.8, yy + px * 0.8, px * 2.2, px * 2.2, px * 0.55); g.fill();
-      g.fillStyle = '#fff'; g.font = `${px * 1.2}px "Segoe UI Emoji"`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('♪', cx + px * 1.9, yy + px * 1.9);
-      g.font = `700 ${px * 0.85}px "Segoe UI", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillStyle = 'rgba(255,255,255,.6)'; g.fillText('WAVELET', cx + px * 3.6, yy + px * 0.8);
-      g.textAlign = 'right'; g.fillText(i === li ? '現在' : `${Math.max(1, Math.round((pos - line.t) / 60))} 分鐘前`, cx + cw - px * 0.9, yy + px * 0.8);
-      words(g, line, pos, cx + px * 3.6, yy + px * 2.0, cw - px * 5, px, '#ffffff', 'rgba(255,255,255,.35)');
-      y = yy + ch + px * 0.5;
+      g.save();
+      const depth = isNew ? 0 : n - (1 - sp), shrink = 1 - Math.max(0, depth) * 0.025; // older cards settle back a touch
+      g.translate(w / 2, y); g.scale(shrink, shrink); g.translate(-w / 2, -y);
+      if (isNew) { g.translate(0, -(1 - sp) * px * 3); g.globalAlpha = Math.min(1, tIn / 0.15); setBlur(g, (1 - smooth(tIn / 0.25)) * 8); }
+      else g.globalAlpha = 1 - Math.max(0, depth) * 0.12;
+      g.fillStyle = 'rgba(40,40,46,.78)'; roundRect(g, cx, y, cw, ch, px * 1.1); g.fill();
+      g.fillStyle = o.hl; roundRect(g, cx + px * 0.8, y + px * 0.8, px * 2.2, px * 2.2, px * 0.55); g.fill();
+      g.fillStyle = '#fff'; g.font = `${px * 1.2}px "Segoe UI Emoji"`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('♪', cx + px * 1.9, y + px * 1.9);
+      g.font = `700 ${px * 0.85}px "Segoe UI", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillStyle = 'rgba(255,255,255,.6)'; g.fillText('WAVELET', cx + px * 3.6, y + px * 0.8);
+      g.textAlign = 'right'; g.fillText(isNew ? '現在' : `${Math.max(1, Math.round((pos - line.t) / 60))} 分鐘前`, cx + cw - px * 0.9, y + px * 0.8);
+      setBlur(g, 0);
+      words(g, line, pos, cx + px * 3.6, y + px * 2.0, cw - px * 5, px, '#ffffff', 'rgba(255,255,255,.35)');
+      g.restore();
+      y += (ch + px * 0.5) * (isNew ? sp : 1);
     }
     g.globalAlpha = 1;
   }
@@ -536,7 +671,9 @@ const Stage = (() => {
       if (src.title) { g.fillStyle = rgba(o.sec, 0.9); g.font = font(o, Math.min(w, h) * 0.05 * o.size, 600); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('♪  ' + src.title, w / 2, h / 2); }
       return tl;
     }
-    const fn = FN[style] || Fisheye, ctx = { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60 };
+    // the beat: from the music when there is audio, a steady 110 bpm pulse for the demo
+    const A = src.audio, beat = A && A.pulse != null ? Math.min(1, A.pulse) : tl.demo ? Math.exp(-((performance.now() / 545) % 1) * 5) : 0;
+    const fn = FN[style] || Fisheye, ctx = { L: tl.L, li: loc.li, wi: loc.wi, pos: tl.pos, dt: src.dt || 1 / 60, beat };
     if (NATIVE.has(style)) fn(g, w, h, ctx, o); // phone-screen styles stay put, like the real thing
     else {
       const u = (performance.now() / 7000) % 1, wave = Math.sin(u * Math.PI * 2) * (u < 0.5 ? 1 : 0.45);

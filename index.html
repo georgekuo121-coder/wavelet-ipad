@@ -136,8 +136,25 @@
 <div id="syncLayer"><div class="box"><div class="big">聽到歌詞<b>開始唱</b>的那一瞬間，點一下畫面任何地方</div><div class="hint" id="syncHint"></div><div class="small">任何一句都可以。10 秒內沒點會自動取消。</div></div></div>
 <div id="toast"></div>
 
-<script src="config.js"></script>
-<script src="solo.js"></script>
+<script>window.WV_BUILD = 'mx7j554j';
+(function () {
+  try { var u = new URL(location.href); if (u.searchParams.has('_u')) { u.searchParams.delete('_u'); history.replaceState(null, '', u.pathname + u.search + u.hash); } } catch (e) {}
+  function check() {
+    var q = new URLSearchParams(location.search);
+    if (q.has('code') || q.has('error') || window.WvPipOn) return; // never in the middle of a Spotify login or picture-in-picture
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.v || d.v === window.WV_BUILD) return;
+      var k = 'wv-upd-' + d.v, n = +(sessionStorage.getItem(k) || 0); if (n >= 2) return;
+      sessionStorage.setItem(k, n + 1);
+      var u = new URL(location.href); u.searchParams.set('_u', d.v); location.replace(u.href);
+    }).catch(function () {});
+  }
+  check();
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+})();
+</script>
+<script src="config.js?v=mx7j554j"></script>
+<script src="solo.js?v=mx7j554j"></script>
 <script>
 const K = new URLSearchParams(location.search).get('k') || '';
 const $ = (id) => document.getElementById(id);
@@ -608,7 +625,7 @@ function setView(v) {
   document.body.classList.toggle('pc', !!V[3]);
   document.body.classList.toggle('nostyle', view === 'study');
   if (SOLO && SOLO.gate) SOLO.gate();
-  const fr = $('frame'), src = V[3] ? (SOLO ? 'app/' : '/app/') + V[3] : 'about:blank';
+  const fr = $('frame'), src = V[3] ? (SOLO ? 'app/' : '/app/') + V[3] + (window.WV_BUILD ? '?v=' + window.WV_BUILD : '') : 'about:blank';
   if (fr.getAttribute('src') !== src) { Hub.subs = []; fr.setAttribute('src', src); }
   $('viewBtn').textContent = '畫面：' + V[1];
   try { localStorage.setItem('wv-view', view); } catch {}
@@ -684,7 +701,7 @@ const Pip = (() => {
   const supported = !!(HTMLCanvasElement.prototype.captureStream && (document.pictureInPictureEnabled || (vid.webkitSupportsPresentationMode && vid.webkitSupportsPresentationMode('picture-in-picture'))));
   const loadStage = () => loading || (loading = new Promise((res, rej) => {
     if (stageNow()) return res(stageNow());
-    const s = document.createElement('script'); s.src = (SOLO ? 'app/' : '/app/') + 'stage.js';
+    const s = document.createElement('script'); s.src = (SOLO ? 'app/' : '/app/') + 'stage.js' + (window.WV_BUILD ? '?v=' + window.WV_BUILD : '');
     s.onload = () => res(stageNow()); s.onerror = rej; document.head.appendChild(s);
   }));
   const FONT = '"PingFang TC", "Microsoft JhengHei", "Segoe UI", sans-serif';
